@@ -84,9 +84,10 @@ pub struct Quote {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RelationKind {
-    /// No existing note is about this.
+    /// No existing note is about this, or none was named: what it changes is found when it is written.
     New,
-    /// An existing note already says this. Such a candidate is not offered, only counted.
+    /// An existing note already said this. Only candidates kept from before marks were offered
+    /// as they are have it.
     Same,
     /// An existing note says something this changes.
     Differs,
@@ -136,7 +137,8 @@ pub enum State {
     Approved,
     Applied,
     Discarded,
-    /// An existing note already says it. Kept to tell the user what was left out.
+    /// An existing note already said it. Only candidates kept from before marks were offered as
+    /// they are have it; they leave the database with the other decided ones.
     Duplicate,
 }
 
@@ -247,6 +249,18 @@ pub enum NoteAction {
     Created,
     Edited,
     Removed,
+    /// An approved sentence changes or ends what this note says, but no approved candidate named
+    /// the note. The note is left as it was, and that change waits for the user as a candidate.
+    Proposed,
+    /// The note already says the approved sentence, so nothing was written for it.
+    Unchanged,
+}
+
+impl NoteAction {
+    /// Whether the note was written or deleted.
+    pub fn writes(self) -> bool {
+        matches!(self, Self::Created | Self::Edited | Self::Removed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +270,15 @@ pub struct NoteResult {
     pub action: NoteAction,
     /// The approved sentences this note took in.
     pub items: Vec<String>,
+}
+
+/// A change to a note that an approved candidate makes but did not name: it becomes a new
+/// candidate with the same sentence and words, bound to that note, once the batch is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Followup {
+    /// The approved candidate it comes from.
+    pub of: i64,
+    pub relation: Relation,
 }
 
 /// What an applied batch did, as the window shows it afterwards.
@@ -402,7 +425,7 @@ impl Queue {
     /// it still waits, and stays as it is once the user has decided it. `seen_requests` is the
     /// job's `requests` as the step found it. Returns whether the job is done (see `queue::advance`).
     #[allow(clippy::too_many_arguments)]
-    pub fn store_candidates(&self, origin: &Origin, end_line: usize, end_hash: &str, seen_requests: i64, offered: &[Found], duplicates: &[Found], withdrawn: &[String], now: i64) -> Result<bool> {
+    pub fn store_candidates(&self, origin: &Origin, end_line: usize, end_hash: &str, seen_requests: i64, offered: &[Found], withdrawn: &[String], now: i64) -> Result<bool> {
         let transaction = self.connection.unchecked_transaction()?;
         for mark in withdrawn {
             transaction.execute("DELETE FROM candidates WHERE job_id = ?1 AND source = ?2 AND state IN ('waiting', 'duplicate')", params![origin.job_id, mark])?;
@@ -414,28 +437,25 @@ impl Queue {
         )?;
         if decided == 0 {
             transaction.execute("DELETE FROM candidates WHERE job_id = ?1 AND end_line = ?2", params![origin.job_id, end_line as i64])?;
-            for (state, items) in [(State::Waiting, offered), (State::Duplicate, duplicates)] {
-                for item in items {
-                    transaction.execute(
-                        "INSERT INTO candidates (job_id, end_line, session_id, provider, project, kind, text, source, scope, evidence, relation, state, created_at, waiting_since)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-                        params![
-                            origin.job_id,
-                            end_line as i64,
-                            origin.session_id,
-                            origin.provider.as_str(),
-                            origin.project,
-                            item.kind.as_str(),
-                            item.text,
-                            item.mark,
-                            word(item.scope),
-                            serde_json::to_string(&item.evidence)?,
-                            serde_json::to_string(&item.relation)?,
-                            state.as_str(),
-                            now
-                        ],
-                    )?;
-                }
+            for item in offered {
+                transaction.execute(
+                    "INSERT INTO candidates (job_id, end_line, session_id, provider, project, kind, text, source, scope, evidence, relation, state, created_at, waiting_since)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting', ?12, ?12)",
+                    params![
+                        origin.job_id,
+                        end_line as i64,
+                        origin.session_id,
+                        origin.provider.as_str(),
+                        origin.project,
+                        item.kind.as_str(),
+                        item.text,
+                        item.mark,
+                        word(item.scope),
+                        serde_json::to_string(&item.evidence)?,
+                        serde_json::to_string(&item.relation)?,
+                        now
+                    ],
+                )?;
             }
         }
         transaction.execute("DELETE FROM candidates WHERE state IN ('applied', 'discarded', 'duplicate') AND created_at < ?1", params![now - KEPT_SECS])?;
@@ -461,11 +481,6 @@ impl Queue {
     /// The candidates the user has not decided yet, oldest session first.
     pub fn waiting_candidates(&self) -> Result<Vec<Candidate>> {
         self.candidates_where("state = 'waiting'")
-    }
-
-    /// What was left out of the sessions that still have candidates waiting, because a note already says it.
-    pub fn left_out(&self) -> Result<Vec<Candidate>> {
-        self.candidates_where("state = 'duplicate' AND job_id IN (SELECT job_id FROM candidates WHERE state = 'waiting')")
     }
 
     pub fn candidate(&self, id: i64) -> Result<Option<Candidate>> {
@@ -576,14 +591,22 @@ impl Queue {
     /// Every note of the batch is written. From here the batch cannot fail any more: its
     /// candidates are applied and its result is what the user is shown. Only the commit and the
     /// search index are still to do, and they are tried again until they succeed. `reviewed`
-    /// are the notes that count as reviewed once committed; they are kept until then.
-    pub fn batch_written(&self, id: i64, result: &ApplyResult, reviewed: &[String], now: i64) -> Result<()> {
+    /// are the notes that count as reviewed once committed; they are kept until then. The
+    /// `followups` start waiting for the user in the same change, so that they are listed once.
+    pub fn batch_written(&self, id: i64, result: &ApplyResult, reviewed: &[String], followups: &[Followup], now: i64) -> Result<()> {
         let transaction = self.connection.unchecked_transaction()?;
         transaction.execute(
             "UPDATE applies SET status = 'index_pending', attempts = 0, next_attempt_at = 0, manifest = ?4, last_error = NULL, result = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, serde_json::to_string(result)?, now, serde_json::to_string(reviewed)?],
         )?;
         transaction.execute("UPDATE candidates SET state = 'applied' WHERE apply_id = ?1", params![id])?;
+        for followup in followups {
+            transaction.execute(
+                "INSERT INTO candidates (job_id, end_line, session_id, provider, project, kind, text, source, scope, evidence, relation, state, edited, created_at, waiting_since, announced)
+                 SELECT job_id, end_line, session_id, provider, project, kind, text, source, scope, evidence, ?2, 'waiting', edited, ?3, ?3, 1 FROM candidates WHERE id = ?1",
+                params![followup.of, serde_json::to_string(&followup.relation)?, now],
+            )?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -706,8 +729,8 @@ mod tests {
         Origin { job_id: job, session_id: "s1", provider: Provider::Claude, project }
     }
 
-    fn store(queue: &Queue, job: &str, project: &str, end_line: usize, offered: &[Found], duplicates: &[Found], now: i64) -> bool {
-        queue.store_candidates(&origin(job, project), end_line, "h", 1, offered, duplicates, &[], now).unwrap()
+    fn store(queue: &Queue, job: &str, project: &str, end_line: usize, offered: &[Found], now: i64) -> bool {
+        queue.store_candidates(&origin(job, project), end_line, "h", 1, offered, &[], now).unwrap()
     }
 
     #[test]
@@ -732,12 +755,10 @@ mod tests {
     fn a_step_stores_its_candidates_and_moves_the_cursor_together() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        let same = Found { relation: Relation::to(RelationKind::Same, "common/a.md", "A", vec!["x".into()], String::new()), ..found("Already there.") };
-        assert!(store(&queue, &job, "demo", 12, &[found("No alerts."), found("Use pages.")], &[same], 100));
+        assert!(store(&queue, &job, "demo", 12, &[found("No alerts."), found("Use pages.")], 100));
         let waiting = queue.waiting_candidates().unwrap();
         assert_eq!(waiting.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["No alerts.", "Use pages."]);
         assert_eq!(waiting[0].evidence[0].speaker, Speaker::User);
-        assert_eq!(queue.left_out().unwrap().len(), 1);
         assert_eq!(queue.waiting().unwrap(), Waiting { candidates: 2, sessions: 1, oldest_at: 100, by_job: BTreeMap::from([(job.clone(), 2)]) });
         let stored = queue.get(&job).unwrap().unwrap();
         assert_eq!((stored.cursor_line, stored.cursor_hash.as_str(), stored.status), (12, "h", crate::queue::Status::Done));
@@ -749,29 +770,28 @@ mod tests {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
         let other = queue.enqueue(Provider::Claude, Path::new("/tmp/b.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 5, &[found("Waits."), found("Approved."), found("Elsewhere.")], &[found("Already there.")], 100);
-        store(&queue, &other, "demo", 5, &[found("Waits.")], &[], 100);
+        store(&queue, &job, "demo", 5, &[found("Waits."), found("Approved."), found("Elsewhere.")], 100);
+        store(&queue, &other, "demo", 5, &[found("Waits.")], 100);
         let approved = queue.waiting_candidates().unwrap().into_iter().find(|candidate| candidate.text == "Approved.").unwrap();
         queue.approve_candidates(&[approved.id], false, 150).unwrap();
-        let withdrawn = ["m-Waits.".to_string(), "m-Approved.".to_string(), "m-Already there.".to_string()];
-        queue.store_candidates(&origin(&job, "demo"), 9, "h", 1, &[found("Replacement.")], &[], &withdrawn, 200).unwrap();
+        let withdrawn = ["m-Waits.".to_string(), "m-Approved.".to_string()];
+        queue.store_candidates(&origin(&job, "demo"), 9, "h", 1, &[found("Replacement.")], &withdrawn, 200).unwrap();
         let waiting: Vec<(String, String)> = queue.waiting_candidates().unwrap().into_iter().map(|candidate| (candidate.job_id, candidate.text)).collect();
         // The same mark id in another session is another mark.
         assert_eq!(waiting, vec![(job.clone(), "Elsewhere.".to_string()), (other, "Waits.".to_string()), (job, "Replacement.".to_string())]);
         assert_eq!(queue.candidate(approved.id).unwrap().unwrap().state, State::Approved);
-        assert!(queue.left_out().unwrap().is_empty());
     }
 
     #[test]
     fn a_step_run_again_replaces_its_own_candidates_but_not_decided_ones() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 12, &[found("First wording.")], &[], 100);
-        store(&queue, &job, "demo", 12, &[found("Second wording.")], &[], 101);
+        store(&queue, &job, "demo", 12, &[found("First wording.")],100);
+        store(&queue, &job, "demo", 12, &[found("Second wording.")],101);
         let waiting = queue.waiting_candidates().unwrap();
         assert_eq!(waiting.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Second wording."]);
         queue.discard_candidates(&[waiting[0].id], 102).unwrap();
-        store(&queue, &job, "demo", 12, &[found("Third wording.")], &[], 103);
+        store(&queue, &job, "demo", 12, &[found("Third wording.")],103);
         assert!(queue.waiting_candidates().unwrap().is_empty());
     }
 
@@ -780,7 +800,7 @@ mod tests {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
         let differs = Found { relation: Relation::to(RelationKind::Differs, "projects/demo/a.md", "A", vec!["x".into()], "d1".into()), ..found("Changes a note.") };
-        store(&queue, &job, "demo", 5, &[found("New content."), differs], &[], 100);
+        store(&queue, &job, "demo", 5, &[found("New content."), differs], 100);
         let ids: Vec<i64> = queue.waiting_candidates().unwrap().iter().map(|c| c.id).collect();
         assert!(queue.edit_candidate(ids[0], Some("  Reworded.  "), Some(Scope::Common)).unwrap());
         assert!(!queue.edit_candidate(ids[1], None, Some(Scope::Common)).unwrap());
@@ -797,8 +817,8 @@ mod tests {
         let (_dir, queue) = queue();
         let a = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
         let b = queue.enqueue(Provider::Codex, Path::new("/tmp/b.jsonl"), false, 1).unwrap();
-        store(&queue, &a, "demo", 5, &[found("One."), found("Two.")], &[], 100);
-        store(&queue, &b, "other", 5, &[found("Three.")], &[], 100);
+        store(&queue, &a, "demo", 5, &[found("One."), found("Two.")],100);
+        store(&queue, &b, "other", 5, &[found("Three.")],100);
         let ids: Vec<i64> = queue.waiting_candidates().unwrap().iter().map(|c| c.id).collect();
         let batches = queue.approve_candidates(&[ids[0], ids[2], 999], false, 200).unwrap();
         assert_eq!(batches.len(), 2);
@@ -812,7 +832,7 @@ mod tests {
         let result = ApplyResult { summary: "Added one decision.".into(), notes: vec![NoteResult { path: "projects/demo/a.md".into(), action: NoteAction::Created, items: vec!["One.".into()] }] };
         queue.begin_batch(next.id, "{}", 300).unwrap();
         assert!(queue.write_interrupted().unwrap());
-        queue.batch_written(next.id, &result, &["projects/demo/a.md".to_string()], 301).unwrap();
+        queue.batch_written(next.id, &result, &["projects/demo/a.md".to_string()], &[], 301).unwrap();
         assert!(!queue.write_interrupted().unwrap());
         assert_eq!(queue.candidate(ids[0]).unwrap().unwrap().state, State::Applied);
         // Written is what the user is shown, also while the index is still to be refreshed.
@@ -826,13 +846,34 @@ mod tests {
     }
 
     #[test]
+    fn a_note_change_the_approval_did_not_name_waits_as_a_new_candidate_once_the_batch_is_written() {
+        let (_dir, queue) = queue();
+        let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), true, 1).unwrap();
+        store(&queue, &job, "demo", 5, &[found("No alerts.")], 100);
+        let id = queue.waiting_candidates().unwrap()[0].id;
+        queue.edit_candidate(id, Some("Finished jobs raise no alert."), None).unwrap();
+        let batch = queue.approve_candidates(&[id], false, 200).unwrap()[0];
+        let relation = Relation::to(RelationKind::Differs, "projects/demo/alerts.md", "Alerts", vec!["Every job raises an alert.".into()], "d1".into());
+        queue.batch_written(batch, &ApplyResult::default(), &[], &[Followup { of: id, relation: relation.clone() }], 300).unwrap();
+        assert_eq!(queue.candidate(id).unwrap().unwrap().state, State::Applied);
+        let waiting = queue.waiting_candidates().unwrap();
+        assert_eq!(waiting.len(), 1);
+        let (approved, next) = (queue.candidate(id).unwrap().unwrap(), &waiting[0]);
+        // The same sentence and words of the same session, now bound to the note it changes.
+        assert_eq!((next.text.as_str(), next.mark.as_str(), next.job_id.as_str(), &next.evidence, next.scope, next.edited), (approved.text.as_str(), approved.mark.as_str(), job.as_str(), &approved.evidence, Scope::Project, true));
+        assert_eq!((&next.relation, next.created_at, next.waiting_since, next.apply_id), (&relation, 300, 300, None));
+        // It did not come from the session's last part, so the end of the session does not announce it.
+        assert_eq!(queue.announce(&job).unwrap(), 0);
+    }
+
+    #[test]
     fn a_batch_whose_notes_are_written_never_fails_for_good() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 5, &[found("One.")], &[], 100);
+        store(&queue, &job, "demo", 5, &[found("One.")],100);
         let id = queue.waiting_candidates().unwrap()[0].id;
         let batch = queue.approve_candidates(&[id], false, 200).unwrap()[0];
-        queue.batch_written(batch, &ApplyResult::default(), &[], 201).unwrap();
+        queue.batch_written(batch, &ApplyResult::default(), &[], &[], 201).unwrap();
         for attempt in 0..2 * MAX_TRANSIENT_ATTEMPTS {
             assert!(!queue.batch_failed(batch, Failure::Transient, "qmd is not installed", 300 + attempt).unwrap().gave_up);
         }
@@ -850,11 +891,11 @@ mod tests {
     fn candidates_of_a_session_are_announced_once() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 5, &[found("One."), found("Two.")], &[found("Already there.")], 100);
+        store(&queue, &job, "demo", 5, &[found("One."), found("Two.")], 100);
         queue.discard_candidates(&[queue.waiting_candidates().unwrap()[0].id], 101).unwrap();
         assert_eq!(queue.announce(&job).unwrap(), 1);
         assert_eq!(queue.announce(&job).unwrap(), 0);
-        store(&queue, &job, "demo", 9, &[found("Three.")], &[], 200);
+        store(&queue, &job, "demo", 9, &[found("Three.")],200);
         assert_eq!(queue.announce(&job).unwrap(), 1);
     }
 
@@ -862,7 +903,7 @@ mod tests {
     fn a_batch_that_keeps_failing_stops_and_can_be_retried_or_released() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 5, &[found("One.")], &[], 100);
+        store(&queue, &job, "demo", 5, &[found("One.")],100);
         let id = queue.waiting_candidates().unwrap()[0].id;
         let batch = queue.approve_candidates(&[id], true, 200).unwrap()[0];
         let first = queue.batch_failed(batch, Failure::Rejected, "bad answer", 300).unwrap();
@@ -887,8 +928,8 @@ mod tests {
     fn candidates_that_waited_long_enough_are_listed_for_automatic_approval() {
         let (_dir, queue) = queue();
         let job = queue.enqueue(Provider::Claude, Path::new("/tmp/a.jsonl"), false, 1).unwrap();
-        store(&queue, &job, "demo", 5, &[found("Old.")], &[], 100);
-        store(&queue, &job, "demo", 9, &[found("Recent.")], &[], 500);
+        store(&queue, &job, "demo", 5, &[found("Old.")],100);
+        store(&queue, &job, "demo", 9, &[found("Recent.")],500);
         let old = queue.candidates_waiting_since(300).unwrap();
         assert_eq!(old.len(), 1);
         assert_eq!(queue.candidate(old[0]).unwrap().unwrap().text, "Old.");

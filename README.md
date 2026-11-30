@@ -37,8 +37,8 @@ Lore is built for developers who work across coding tools, long-running projects
 ## Features
 
 - **Capture as you work** — A prompt hook tells Claude Code and Codex sessions how to mark what is to be remembered the moment it happens, how to name the note a mark changes or ends, and how to replace or withdraw a mark later in the session. Hooks at session end and before compaction queue the session, and the tray app reads its marks in the background, resuming from where it stopped. Nothing is looked for in the conversation afterwards.
-- **Candidates, not diffs** — The Candidates window lists one statement per row, grouped by session. Go through them one at a time, reword if needed, then approve, discard or leave for later, and apply your decisions at once. A candidate a note already covers is left out and only counted.
-- **Notes organized by topic** — The recording model writes what you approved into project and shared notes: new notes, targeted edits, and the removal of a note you were shown. The program rejects any change that does not rest on an approved candidate.
+- **Candidates, not diffs** — The Candidates window lists one statement per row, grouped by session. Go through them one at a time, reword if needed, then approve, discard or leave for later, and apply your decisions at once.
+- **Notes organized by topic** — The recording model writes what you approved into project and shared notes: new notes, additions, and the edit or removal of a note you were shown. When what you approved contradicts or ends a note you were not shown, that note stays as it is and the change comes back to you as a new candidate. The program rejects any change that does not rest on an approved candidate.
 - **Wait or approve automatically** — A candidate you have not looked at waits. Optionally it is approved as it stands after a number of days you set.
 - **Checkable sources** — Each note lists the quotations it was built from. They are in the note itself, so the evidence travels with it.
 - **Local Markdown, searchable context** — Notes live in a folder you choose. [qmd](https://github.com/tobi/qmd) indexes them for search and retrieval through its MCP server. Candidates stay in the app's database on the PC that produced them.
@@ -83,11 +83,10 @@ Claude Code / Codex session ends or reaches compaction
   → Hook adds the transcript to a local queue
   → Lore reads the marks, applies what they replace or withdraw, and finds
     the quoted words in what you said
-  → Model relates each mark to existing notes and to candidates that wait;
-    Lore checks every passage it quotes from a note
   → You approve, reword or discard candidates in the Candidates window
   → Model writes the approved candidates into notes; Lore checks each change
     rests on one, then saves, commits and refreshes the qmd index
+  → A change to a note no approved candidate named waits as a new candidate
   → A later session can find relevant context through qmd MCP
 ```
 
@@ -182,7 +181,7 @@ lore-memory/
 
 The queue, the candidates, settings, model execution records, and qmd indexes stay in per-PC app data. They are separate from the memory folder and are not synced. A note lists the quotations it was built from in its `Sources` section; no copy of a conversation is written into the memory folder.
 
-Git sharing sends **all committed files in the memory repository**. A note holds the sentences it quotes, with who said them and when. Choose the repository's visibility and contents accordingly. Lore's model processing is not fully offline: the configured coding CLI receives the marks, the candidates and the notes used for each request.
+Git sharing sends **all committed files in the memory repository**. A note holds the sentences it quotes, with who said them and when. Choose the repository's visibility and contents accordingly. Lore's model processing is not fully offline: the configured coding CLI receives the approved candidates and the notes used for each request.
 
 ## Platform status
 

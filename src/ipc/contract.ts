@@ -60,7 +60,12 @@ export interface Candidate {
 
 export interface NoteResult {
   path: string;
-  action: "created" | "edited" | "removed";
+  /**
+   * `proposed`: an approved sentence changes or ends what this note says, but no approved candidate named the note.
+   * The note is left as it was and the change waits in the list as a new candidate.
+   * `unchanged`: the note already says the sentence.
+   */
+  action: "created" | "edited" | "removed" | "proposed" | "unchanged";
   /** The approved sentences this note took in. */
   items: string[];
 }
@@ -83,8 +88,6 @@ export interface ApplyBatch {
 
 export interface CandidatesSnapshot {
   waiting: Candidate[];
-  /** What was left out of those sessions because a note already says it. */
-  leftOut: Candidate[];
   /** Batches whose notes are not written yet. */
   applying: ApplyBatch[];
   /** Batches that gave up. Nothing of them is in the notes. */

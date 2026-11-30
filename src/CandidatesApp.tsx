@@ -11,7 +11,10 @@ import { useNow } from "@/useNow";
 
 const DAY = 86_400;
 const KIND: Record<CandidateKind, string> = { decision: "Decision", correction: "Correction", lesson: "Lesson" };
-const ACTION: Record<NoteResult["action"], string> = { created: "New note", edited: "Edited", removed: "Removed" };
+const ACTION: Record<NoteResult["action"], string> = { created: "New note", edited: "Edited", removed: "Removed", proposed: "To review", unchanged: "Already there" };
+
+/** The notes a batch wrote or deleted. The others it only names: one already said a sentence, or a change to it waits for the user. */
+const written = (notes: NoteResult[]) => notes.filter((note) => note.action === "created" || note.action === "edited" || note.action === "removed");
 
 type Tab = "review" | "written";
 /** What the user decided for a candidate in this window. Nothing reaches the app until the decisions are applied. */
@@ -220,7 +223,7 @@ function Outcome({ candidate, onScope }: { candidate: Candidate; onScope: (scope
           <Plus size={16} strokeWidth={2.2} />
           Adds this to your notes
         </div>
-        <p className="cand-outcome-line">No existing note says this yet. Choose who reads it:</p>
+        <p className="cand-outcome-line">Choose who reads it:</p>
         <ScopeChoice candidate={candidate} onChange={onScope} />
         <p className="cand-outcome-line">The note it goes into is chosen when it is written.</p>
       </div>
@@ -246,7 +249,7 @@ function Outcome({ candidate, onScope }: { candidate: Candidate; onScope: (scope
           {quote}
         </blockquote>
       ))}
-      <p className="cand-outcome-line">{removing ? "If part of the note still holds, that part is kept and only the rest is removed." : "Other notes that say the opposite may be edited too. The result lists every note that changed."}</p>
+      {removing && <p className="cand-outcome-line">If part of the note still holds, that part is kept and only the rest is removed.</p>}
     </div>
   );
 }
@@ -395,7 +398,7 @@ function BatchRow({ item, now, current, onView }: { item: Listed; now: number; c
               <span className="cand-about">{writingLine(batch, now)}</span>
             ) : (
               <span className="cand-about">
-                {plural(batch.candidates, "candidate")} into {plural(batch.result?.notes.length ?? 0, "note")}
+                {plural(batch.candidates, "candidate")} into {plural(written(batch.result?.notes ?? []).length, "note")}
                 {batch.auto && " · approved automatically"}
               </span>
             )}
@@ -410,7 +413,7 @@ function NoteResults({ notes }: { notes: NoteResult[] }) {
   return (
     <div className="cand-results">
       {notes.map((note) => (
-        <div key={note.path} className="cand-result">
+        <div key={`${note.action} ${note.path}`} className="cand-result">
           <div className="cand-result-head">
             <span className={`cand-result-action ${note.action}`}>{ACTION[note.action]}</span>
             {note.action === "removed" ? (
@@ -446,7 +449,7 @@ function BatchDetail({ item, now, onRetry, onRelease }: { item: Listed; now: num
           <div className="head-title">{batch.project}</div>
           <div className="head-sub">
             {dayLabel(batch.updatedAt, now)} {clock(batch.updatedAt)}
-            {state === "written" && ` · ${plural(batch.candidates, "candidate")} into ${plural(notes.length, "note")} · ${batch.auto ? "approved automatically" : "approved by you"}`}
+            {state === "written" && ` · ${plural(batch.candidates, "candidate")} into ${plural(written(notes).length, "note")} · ${batch.auto ? "approved automatically" : "approved by you"}`}
           </div>
         </div>
         {state === "failed" && (
@@ -544,7 +547,6 @@ export function CandidatesApp() {
   const [editing, setEditing] = useState(false);
   // Enter and the blur that follows when the field goes away both finish the edit; only the first one counts.
   const editingNow = useRef(false);
-  const [shownLeftOut, setShownLeftOut] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   // The candidates the window has listed so far. Null until the first load.
   const known = useRef<Set<number> | null>(null);
@@ -827,8 +829,6 @@ export function CandidatesApp() {
                 <ul className="review-groups" aria-label="Candidates by session">
                   {sessions(waiting).map((group) => {
                     const first = group[0];
-                    const leftOut = snapshot.leftOut.filter((candidate) => candidate.jobId === first.jobId);
-                    const open = shownLeftOut.has(first.jobId);
                     const title = `${first.project} · ${providerLabel(first.provider)} · ${relativePhrase(first.createdAt, now)}`;
                     return (
                       <li key={first.jobId} className="review-group">
@@ -845,23 +845,6 @@ export function CandidatesApp() {
                             <CandidateRow key={candidate.id} candidate={candidate} snapshot={snapshot} state={stateOf(candidate.id)} viewing={candidate.id === viewing} onView={() => view(candidate.id, false)} />
                           ))}
                         </ul>
-                        {leftOut.length > 0 && (
-                          <div className="cand-left-out">
-                            {plural(leftOut.length, "statement")} already in your notes {leftOut.length === 1 ? "was" : "were"} left out.{" "}
-                            <button type="button" aria-expanded={open} onClick={() => setShownLeftOut((current) => new Set(open ? [...current].filter((id) => id !== first.jobId) : [...current, first.jobId]))}>
-                              {open ? "Hide" : "Show"}
-                            </button>
-                            {open && (
-                              <ul>
-                                {leftOut.map((candidate) => (
-                                  <li key={candidate.id}>
-                                    {candidate.text} <span className="mono">{candidate.relation.note}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        )}
                       </li>
                     );
                   })}

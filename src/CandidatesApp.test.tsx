@@ -82,12 +82,6 @@ const ENDS = candidate(5, {
   text: "검증할 때 앱을 끄고 다시 띄우는 일은 사용자가 한다.",
   relation: { type: "obsolete", note: "projects/lore/restart-for-checks.md", title: "검증 때 재시작", quotes: ["검증할 때는 에이전트가 앱을 끄고 다시 띄운다."] },
 });
-const LEFT_OUT = candidate(9, {
-  text: "프롬프트와 고정 문구는 영어로 쓴다.",
-  state: "duplicate",
-  relation: { type: "same", note: "projects/lore/language.md", title: "언어", quotes: ["프롬프트는 영어로 쓴다."] },
-});
-
 function batch(id: number, overrides: Partial<ApplyBatch> = {}): ApplyBatch {
   return { id, project: "lore", status: "done", auto: false, attempts: 0, nextAttemptAt: 0, lastError: null, result: null, candidates: 2, updatedAt: NOW - 120, ...overrides };
 }
@@ -104,7 +98,7 @@ const WRITTEN = batch(4, {
 });
 
 function snapshot(overrides: Partial<CandidatesSnapshot> = {}): CandidatesSnapshot {
-  return { waiting: [LOCAL, DIFFERS, LESSON], leftOut: [LEFT_OUT], applying: [], failed: [], applied: [], autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, now: NOW, ...overrides };
+  return { waiting: [LOCAL, DIFFERS, LESSON], applying: [], failed: [], applied: [], autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, now: NOW, ...overrides };
 }
 
 /** Serve `first`, then whatever `next` is set to, the way the window reloads after each action. */
@@ -359,7 +353,7 @@ describe("candidates window", () => {
     const served = await open();
     await userEvent.keyboard("a");
     await userEvent.keyboard("d");
-    served.next = snapshot({ waiting: [LESSON], leftOut: [], applying: [batch(4, { status: "applying" })] });
+    served.next = snapshot({ waiting: [LESSON], applying: [batch(4, { status: "applying" })] });
     await userEvent.click(screen.getByRole("button", { name: "Apply: approve 1, discard 1" }));
     expect(api.approveCandidates).toHaveBeenCalledWith([1]);
     expect(api.discardCandidates).toHaveBeenCalledWith([2]);
@@ -374,9 +368,9 @@ describe("candidates window", () => {
   });
 
   it("shows what was written once nothing is left to decide", async () => {
-    const served = await open(snapshot({ waiting: [LOCAL], leftOut: [] }));
+    const served = await open(snapshot({ waiting: [LOCAL], }));
     await userEvent.keyboard("a");
-    served.next = snapshot({ waiting: [], leftOut: [], applied: [WRITTEN] });
+    served.next = snapshot({ waiting: [], applied: [WRITTEN] });
     await userEvent.click(screen.getByRole("button", { name: "Apply: approve 1" }));
     expect(api.discardCandidates).not.toHaveBeenCalled();
     const result = await screen.findByRole("region", { name: "Written for lore" });
@@ -432,16 +426,27 @@ describe("candidates window", () => {
     expect(detail()).toHaveTextContent(LESSON.text);
   });
 
-  it("counts what was left out because a note already says it, and lists it on request", async () => {
-    await open();
-    const group = within(list()).getAllByRole("listitem").find((item) => item.classList.contains("review-group"))!;
-    expect(group).toHaveTextContent("1 statement already in your notes was left out.");
-    expect(group).not.toHaveTextContent(LEFT_OUT.text);
-    await userEvent.click(within(group).getByRole("button", { name: "Show" }));
-    expect(group).toHaveTextContent(LEFT_OUT.text);
-    expect(group).toHaveTextContent("projects/lore/language.md");
-    await userEvent.click(within(group).getByRole("button", { name: "Hide" }));
-    expect(group).not.toHaveTextContent(LEFT_OUT.text);
+  it("lists a note whose change waits for review and one that already said a sentence, without counting them as written", async () => {
+    const held = batch(6, {
+      candidates: 1,
+      result: {
+        summary: "",
+        notes: [
+          { path: "projects/lore/quiet-jobs.md", action: "created", items: [LOCAL.text] },
+          { path: "projects/lore/alerts.md", action: "proposed", items: [LOCAL.text] },
+          { path: "projects/lore/language.md", action: "unchanged", items: [LESSON.text] },
+        ],
+      },
+    });
+    await open(snapshot({ waiting: [], applied: [held] }));
+    await writtenTab();
+    const result = screen.getByRole("region", { name: "Written for lore" });
+    expect(result).toHaveTextContent("1 candidate into 1 note · approved by you");
+    expect(within(screen.getByRole("list", { name: "Written batches" })).getByRole("button", { name: /1 candidate into 1 note/ })).toBeInTheDocument();
+    expect(result).toHaveTextContent("To review");
+    expect(result).toHaveTextContent("Already there");
+    await userEvent.click(within(result).getByRole("button", { name: "Open projects/lore/alerts.md" }));
+    expect(api.openNote).toHaveBeenCalledWith("projects/lore/alerts.md");
   });
 
   it("says when a candidate is approved without the user", async () => {
@@ -460,7 +465,7 @@ describe("candidates window", () => {
 
   it("gives a candidate that was put back in the list its full waiting time again", async () => {
     const back = candidate(4, { text: "되돌아온 후보", createdAt: NOW - 20 * DAY, waitingSince: NOW - DAY });
-    await open(snapshot({ waiting: [back], leftOut: [], autoApprove: true, autoApproveDays: 3, autoApproveSince: NOW - 30 * DAY }));
+    await open(snapshot({ waiting: [back], autoApprove: true, autoApproveDays: 3, autoApproveSince: NOW - 30 * DAY }));
     expect(rowsOf()[0]).toHaveTextContent("Auto-approves in 2 days");
   });
 
@@ -468,7 +473,7 @@ describe("candidates window", () => {
 
   it("says that a written batch still waits for the search index", async () => {
     const late = batch(8, { status: "index_pending", attempts: 2, lastError: "The notes are written, but the search index could not be refreshed: qmd was not found.", result: WRITTEN.result });
-    await open(snapshot({ waiting: [], leftOut: [], applied: [late] }));
+    await open(snapshot({ waiting: [], applied: [late] }));
     await writtenTab();
     const result = screen.getByRole("region", { name: "Written for lore" });
     expect(result).toHaveTextContent("The notes are written. The search index is not refreshed yet; Lore keeps trying.");
@@ -477,7 +482,7 @@ describe("candidates window", () => {
 
   it("offers to try a failed batch again or to put its candidates back in the list", async () => {
     const failed = batch(6, { status: "failed", attempts: 3, lastError: "A removal must rest on a candidate that ends that note." });
-    await open(snapshot({ waiting: [], leftOut: [], failed: [failed] }));
+    await open(snapshot({ waiting: [], failed: [failed] }));
     expect(screen.getByRole("tab", { name: /^Written/ })).toHaveTextContent("1");
     await writtenTab();
     const written = screen.getByRole("region", { name: "Written for lore" });
@@ -491,13 +496,13 @@ describe("candidates window", () => {
 
   it("says when a batch waits to be tried again", async () => {
     const retrying = batch(7, { status: "pending", attempts: 1, nextAttemptAt: NOW + 300, lastError: "The model timed out." });
-    await open(snapshot({ waiting: [], leftOut: [], applying: [retrying] }));
+    await open(snapshot({ waiting: [], applying: [retrying] }));
     await writtenTab();
     expect(screen.getByRole("region", { name: "Written for lore" })).toHaveTextContent("Trying again in about 5 min. The model timed out.");
   });
 
   it("says that nothing waits and that nothing was written yet", async () => {
-    await open(snapshot({ waiting: [], leftOut: [] }));
+    await open(snapshot({ waiting: [], }));
     expect(screen.getByText("0 candidates waiting · 0 decided")).toBeInTheDocument();
     expect(screen.getByText("No candidate is waiting.")).toBeInTheDocument();
     expect(screen.getByText("Nothing left to review.")).toBeInTheDocument();
@@ -517,7 +522,7 @@ describe("candidates window", () => {
       const failed = batch(11, { status: "failed", updatedAt: at - 60, project: "lore", lastError: "No plan." });
       const yesterday = batch(12, { updatedAt: at - DAY, result: WRITTEN.result });
       const older = batch(13, { updatedAt: at - 2 * DAY, project: "viewer", auto: true, candidates: 1, result: { summary: "", notes: [{ path: "projects/viewer/a.md", action: "created", items: ["하나"] }] } });
-      await open(snapshot({ waiting: [], leftOut: [], applying: [writing], failed: [failed], applied: [older, yesterday] }));
+      await open(snapshot({ waiting: [], applying: [writing], failed: [failed], applied: [older, yesterday] }));
       expect(screen.getByRole("tab", { name: /^Written/ })).toHaveTextContent("Written 2");
       await writtenTab();
       const days = within(screen.getByRole("list", { name: "Written batches" })).getAllByRole("list");

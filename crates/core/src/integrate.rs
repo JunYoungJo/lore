@@ -1,5 +1,9 @@
 //! Applying approved candidates: one model call turns them into note changes, and the program
 //! writes those changes only if each rests on what the user approved.
+//!
+//! The model finds the notes each statement belongs to and the notes it contradicts or ends. It
+//! may change what a note says only where an approved candidate named that note. A change to any
+//! other note is not made: it waits for the user as a new candidate, bound to that note.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -8,15 +12,22 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::candidate::{ApplyResult, Candidate, Kind, NoteAction, NoteResult, RelationKind, Scope, Speaker};
+use crate::candidate::{ApplyResult, Candidate, Followup, Kind, NoteAction, NoteResult, Relation, RelationKind, Scope, Speaker};
 use crate::error::{Error, Result};
-use crate::notes;
-use crate::prepare::Ask;
+use crate::mark;
+use crate::notes::{self, title_of};
 use crate::proposal::{authority_of, body_digest, check_path, check_snapshot, render_note, validate_edit, Change, Edit};
 use crate::qmd::search_collections;
 use crate::recorder::edits_schema;
 
 pub const PROMPT: &str = include_str!("integrate-prompt.md");
+
+/// Send a prompt and a JSON schema to the recording model; get its JSON answer. The model may
+/// read the memory folder that the prompt names but change nothing.
+pub type Ask<'a> = &'a mut dyn FnMut(&str, &Value, &Path) -> Result<Value>;
+
+/// Edits that add to a note and keep everything it says.
+const ADDING: [&str; 2] = ["append", "add_section"];
 
 /// The notes an apply batch writes, and what the user is told about them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +39,9 @@ pub struct Plan {
     pub rendered: BTreeMap<String, String>,
     pub removed: BTreeSet<String>,
     pub result: ApplyResult,
+    /// The note changes that wait for the user once the notes are written.
+    #[serde(default)]
+    pub followups: Vec<Followup>,
 }
 
 impl Plan {
@@ -67,9 +81,30 @@ pub fn schema() -> Value {
                 },
                 "required": ["path", "reason", "basis"],
                 "additionalProperties": false
+            }},
+            "followups": {"type": "array", "description": "Notes that no relation names whose words an approved statement changes or ends. They are not changed now. Usually empty.", "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The note, relative to the memory folder."},
+                    "change": {"type": "string", "enum": ["updates", "retires"], "description": "updates: the statement changes what the note says. retires: the statement ends what the note is about."},
+                    "quotes": {"type": "array", "description": "One to three passages of the note that the statement changes or ends, copied exactly.", "items": {"type": "string"}},
+                    "basis": basis_schema()
+                },
+                "required": ["path", "change", "quotes", "basis"],
+                "additionalProperties": false
+            }},
+            "stated": {"type": "array", "description": "Notes that already state an approved statement, so nothing is written for it. Usually empty.", "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The note, relative to the memory folder."},
+                    "quotes": {"type": "array", "description": "One to three passages of the note that state it, copied exactly.", "items": {"type": "string"}},
+                    "basis": basis_schema()
+                },
+                "required": ["path", "quotes", "basis"],
+                "additionalProperties": false
             }}
         },
-        "required": ["summary", "changes", "removals"],
+        "required": ["summary", "changes", "removals", "followups", "stated"],
         "additionalProperties": false
     })
 }
@@ -91,10 +126,29 @@ struct Removed {
 }
 
 #[derive(Deserialize)]
+struct Held {
+    path: String,
+    change: mark::Change,
+    quotes: Vec<String>,
+    basis: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct Stated {
+    path: String,
+    quotes: Vec<String>,
+    basis: Vec<i64>,
+}
+
+#[derive(Deserialize)]
 struct Answer {
     summary: String,
     changes: Vec<Changed>,
     removals: Vec<Removed>,
+    #[serde(default)]
+    followups: Vec<Held>,
+    #[serde(default)]
+    stated: Vec<Stated>,
 }
 
 /// The note a candidate changes or ends, while that note still exists. A note that was renamed
@@ -185,6 +239,19 @@ fn kind(members: &[&Candidate]) -> &'static str {
     }
 }
 
+/// The passages of `note` an answer quotes. Each must be in the note word for word.
+fn passages(quotes: &[String], note: &str, path: &str) -> Result<Vec<String>> {
+    let quotes: Vec<String> = quotes.iter().map(|quote| quote.replace("\r\n", "\n").trim().to_string()).filter(|quote| !quote.is_empty()).collect();
+    if quotes.is_empty() {
+        return Err(Error::rejected(format!("Quote at least one passage of {path}.")));
+    }
+    let text = note.replace("\r\n", "\n");
+    if let Some(missing) = quotes.iter().find(|quote| !text.contains(quote.as_str())) {
+        return Err(Error::rejected(format!("A quoted passage is not in {path} word for word: \"{}\"", missing.chars().take(80).collect::<String>())));
+    }
+    Ok(quotes)
+}
+
 fn members<'a>(basis: &[i64], candidates: &'a [Candidate], what: &str) -> Result<Vec<&'a Candidate>> {
     if basis.is_empty() {
         return Err(Error::rejected(format!("{what} names no approved statement in its basis.")));
@@ -238,7 +305,7 @@ pub fn plan(project: &str, candidates: &[Candidate], notes: &BTreeMap<String, St
     let mut used: BTreeSet<i64> = BTreeSet::new();
     // Which statements each note was changed or removed for.
     let mut served: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
-    let mut result = Plan { project: project.to_string(), base: BTreeMap::new(), rendered: BTreeMap::new(), removed: BTreeSet::new(), result: ApplyResult::default() };
+    let mut result = Plan { project: project.to_string(), base: BTreeMap::new(), rendered: BTreeMap::new(), removed: BTreeSet::new(), result: ApplyResult::default(), followups: Vec::new() };
 
     for removal in &answer.removals {
         check_path(&removal.path, &folders)?;
@@ -290,6 +357,14 @@ pub fn plan(project: &str, candidates: &[Candidate], notes: &BTreeMap<String, St
                 for edit in &change.edits {
                     validate_edit(edit, &change.path)?;
                 }
+                // The user approved changing what a note says only for the note they were shown.
+                let named = basis.iter().any(|candidate| bound_note(candidate, notes) == Some(known.as_str()));
+                if !named && (!change.title.trim().is_empty() || change.edits.iter().any(|edit| !ADDING.contains(&edit.op.as_str()))) {
+                    return Err(Error::rejected(format!(
+                        "No approved statement in the basis names {}, so the change may only add to it (append, add_section) and must keep its title. When a statement changes or ends what the note says, list the note in `followups` instead.",
+                        change.path
+                    )));
+                }
             }
             None => {
                 if change.title.trim().is_empty() || change.body.trim().is_empty() || !change.edits.is_empty() {
@@ -314,9 +389,48 @@ pub fn plan(project: &str, candidates: &[Candidate], notes: &BTreeMap<String, St
         result.result.notes.push(NoteResult { path: change.path.clone(), action, items: basis.iter().map(|candidate| candidate.text.clone()).collect() });
     }
 
+    for held in &answer.followups {
+        check_path(&held.path, &folders)?;
+        claim(&held.path)?;
+        let basis = members(&held.basis, candidates, &format!("The followup for {}", held.path))?;
+        let Some(note) = notes.get(&held.path) else {
+            return Err(Error::rejected(format!("A followup names a note that does not exist: {}", held.path)));
+        };
+        if let Some(stray) = basis.iter().position(|candidate| candidate.scope != folder_scope(&held.path)) {
+            return Err(Error::rejected(format!("Statement {} does not have the scope of {}'s folder, so it cannot change that note.", held.basis[stray], held.path)));
+        }
+        if basis.iter().any(|candidate| bound_note(candidate, notes) == Some(held.path.as_str())) {
+            return Err(Error::rejected(format!("An approved statement names {}, so edit or remove that note instead of listing it in `followups`.", held.path)));
+        }
+        let kind = match held.change {
+            mark::Change::Updates => RelationKind::Differs,
+            mark::Change::Retires => RelationKind::Obsolete,
+        };
+        let relation = Relation::to(kind, &held.path, &title_of(note), passages(&held.quotes, note, &held.path)?, body_digest(note));
+        let of: BTreeSet<i64> = basis.iter().map(|candidate| candidate.id).collect();
+        result.followups.extend(of.into_iter().map(|of| Followup { of, relation: relation.clone() }));
+        used.extend(held.basis.iter().copied());
+        result.result.notes.push(NoteResult { path: held.path.clone(), action: NoteAction::Proposed, items: basis.iter().map(|candidate| candidate.text.clone()).collect() });
+    }
+
+    for stated in &answer.stated {
+        check_path(&stated.path, &folders)?;
+        let basis = members(&stated.basis, candidates, &format!("The entry of `stated` for {}", stated.path))?;
+        let Some(note) = notes.get(&stated.path) else {
+            return Err(Error::rejected(format!("An entry of `stated` names a note that does not exist: {}", stated.path)));
+        };
+        // A note of this project is not read by the other projects.
+        if let Some(stray) = basis.iter().position(|candidate| candidate.scope == Scope::Common && folder_scope(&stated.path) == Scope::Project) {
+            return Err(Error::rejected(format!("Statement {} has scope common, and only this project reads {}. Write it into a note under common/.", stated.basis[stray], stated.path)));
+        }
+        passages(&stated.quotes, note, &stated.path)?;
+        used.extend(stated.basis.iter().copied());
+        result.result.notes.push(NoteResult { path: stated.path.clone(), action: NoteAction::Unchanged, items: basis.iter().map(|candidate| candidate.text.clone()).collect() });
+    }
+
     let missing: Vec<String> = (1..=candidates.len() as i64).filter(|id| !used.contains(id)).map(|id| id.to_string()).collect();
     if !missing.is_empty() {
-        return Err(Error::rejected(format!("Every approved statement must be in the basis of a change or removal. Left out: {}", missing.join(", "))));
+        return Err(Error::rejected(format!("Every approved statement must be in the basis of a change, a removal, a followup or an entry of `stated`. Left out: {}", missing.join(", "))));
     }
     for (index, candidate) in candidates.iter().enumerate() {
         let id = index as i64 + 1;
@@ -444,6 +558,11 @@ mod tests {
         json!({"op": "replace", "find": find, "section": "", "heading": "", "text": text})
     }
 
+    /// An edit that adds a section at the end of a note and changes nothing it says.
+    fn add(heading: &str, text: &str) -> Value {
+        json!({"op": "add_section", "find": "", "section": "", "heading": heading, "text": text})
+    }
+
     const NO_ALERT: &str = "Finished jobs raise no desktop alert.";
 
     #[test]
@@ -492,7 +611,7 @@ mod tests {
         let mixed = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1, 2], "edits": [edit("Every finished job raises a desktop alert.", NO_ALERT)]}]});
         assert!(run(&[approved(NO_ALERT), shared.clone()], mixed).unwrap_err().message.contains("Statement 2 has scope common"));
         let apart = json!({"summary": "s", "removals": [], "changes": [
-            {"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [edit("Every finished job raises a desktop alert.", NO_ALERT)]},
+            {"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [add("Failed jobs", NO_ALERT)]},
             {"path": "common/brief-answers.md", "title": "Brief answers", "body": "Answer in brief sentences.", "edits": [], "basis": [2]},
         ]});
         let plan = run(&[approved(NO_ALERT), shared], apart).unwrap();
@@ -525,7 +644,7 @@ mod tests {
     #[test]
     fn every_statement_is_used_and_a_bound_note_is_the_one_changed() {
         let two = [approved(NO_ALERT), approved("Use short sentences.")];
-        let one_used = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [edit("Every finished job raises a desktop alert.", NO_ALERT)]}]});
+        let one_used = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [add("Quiet jobs", NO_ALERT)]}]});
         assert!(run(&two, one_used).unwrap_err().message.contains("Left out: 2"));
         let unknown = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [7], "edits": [edit("alert", "x")]}]});
         assert!(run(&two, unknown).unwrap_err().message.contains("not approved"));
@@ -539,20 +658,104 @@ mod tests {
     }
 
     #[test]
-    fn existing_notes_take_targeted_edits_and_any_note_of_the_folders_can_be_edited() {
+    fn existing_notes_take_targeted_edits_and_a_note_no_statement_names_is_only_added_to() {
         let candidates = [approved(NO_ALERT)];
         let whole = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "Rewritten.", "edits": [], "basis": [1]}]});
         assert!(run(&candidates, whole).unwrap_err().message.contains("targeted edits"));
-        let shared_note = json!({"summary": "s", "removals": [], "changes": [{"path": "common/style.md", "title": "", "body": "", "basis": [1], "edits": [edit("short", "brief")]}]});
+        // The user did not approve a change to what this note says: it is added to, or the change waits for them.
         let shared = Candidate { scope: Scope::Common, ..approved("Answer in brief sentences.") };
-        assert!(run(&[shared], shared_note).unwrap().rendered["common/style.md"].contains("Answer in brief sentences."));
+        let change = |edits: Value, title: &str| json!({"summary": "s", "removals": [], "changes": [{"path": "common/style.md", "title": title, "body": "", "basis": [1], "edits": edits}]});
+        for (edits, title) in [(json!([edit("short", "brief")]), ""), (json!([{"op": "replace_section", "find": "", "section": "Style", "heading": "", "text": "x"}]), ""), (json!([add("Brief", "x")]), "Brief style")] {
+            let error = run(std::slice::from_ref(&shared), change(edits, title)).unwrap_err();
+            assert!(error.failure == crate::error::Failure::Rejected && error.message.contains("may only add to it") && error.message.contains("`followups`"), "{}", error.message);
+        }
+        let added = run(std::slice::from_ref(&shared), change(json!([add("Brief answers", "Answer in brief sentences.")]), "")).unwrap();
+        assert!(added.rendered["common/style.md"].contains("Answer in short sentences.") && added.rendered["common/style.md"].contains("## Brief answers\n\nAnswer in brief sentences."));
+        // The note a statement names may be rewritten where the statement requires it.
+        let named = bound("Answer in brief sentences.", RelationKind::Differs, "common/style.md");
+        assert!(run(std::slice::from_ref(&named), change(json!([edit("short", "brief")]), "")).unwrap().rendered["common/style.md"].contains("Answer in brief sentences."));
         let twice = json!({"summary": "s", "removals": [], "changes": [
-            {"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [edit("Every", "No")]},
-            {"path": "projects/demo/Alerts.md", "title": "", "body": "", "basis": [1], "edits": [edit("Every", "No")]},
+            {"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [add("Quiet", "No")]},
+            {"path": "projects/demo/Alerts.md", "title": "", "body": "", "basis": [1], "edits": [add("Quiet", "No")]},
         ]});
         assert!(run(&candidates, twice).unwrap_err().message.contains("twice"));
-        let absent = json!({"summary": "s", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [edit("not in the note", "x")]}]});
-        assert!(run(&candidates, absent).unwrap_err().message.contains("was not found"));
+        let absent = json!({"summary": "s", "removals": [], "changes": [{"path": "common/style.md", "title": "", "body": "", "basis": [1], "edits": [edit("not in the note", "x")]}]});
+        assert!(run(&[named], absent).unwrap_err().message.contains("was not found"));
+    }
+
+    const ALERT_NOTE: &str = "projects/demo/alerts.md";
+    const ALERT_WORDS: &str = "Every finished job raises a desktop alert.";
+
+    fn followup(path: &str, change: &str, quotes: &[&str], basis: &[i64]) -> Value {
+        json!({"path": path, "change": change, "quotes": quotes, "basis": basis})
+    }
+
+    #[test]
+    fn a_note_no_statement_names_is_left_as_it_is_and_what_would_change_in_it_waits_for_the_user() {
+        let candidates = [approved(NO_ALERT), Candidate { id: 41, ..approved("The CSV export was removed.") }];
+        let answer = json!({"summary": "s", "removals": [], "stated": [],
+            "changes": [{"path": "projects/demo/quiet.md", "title": "Quiet jobs", "body": NO_ALERT, "edits": [], "basis": [1]}],
+            "followups": [followup(ALERT_NOTE, "updates", &[ALERT_WORDS], &[1]), followup("projects/demo/export.md", "retires", &["The export pages through rows."], &[2, 2])]});
+        let plan = run(&candidates, answer).unwrap();
+        // Only the new note is written. The notes the statements change are not touched.
+        assert_eq!(plan.rendered.keys().collect::<Vec<_>>(), vec!["projects/demo/quiet.md"]);
+        assert!(plan.base.is_empty() && plan.removed.is_empty());
+        let note = &notes()[ALERT_NOTE];
+        let export = &notes()["projects/demo/export.md"];
+        assert_eq!(
+            plan.followups,
+            vec![
+                Followup { of: 40, relation: Relation::to(RelationKind::Differs, ALERT_NOTE, "Alerts", vec![ALERT_WORDS.into()], body_digest(note)) },
+                Followup { of: 41, relation: Relation::to(RelationKind::Obsolete, "projects/demo/export.md", "CSV export", vec!["The export pages through rows.".into()], body_digest(export)) },
+            ]
+        );
+        let shown: Vec<(&str, NoteAction, Vec<String>)> = plan.result.notes.iter().map(|note| (note.path.as_str(), note.action, note.items.clone())).collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("projects/demo/quiet.md", NoteAction::Created, vec![NO_ALERT.to_string()]),
+                (ALERT_NOTE, NoteAction::Proposed, vec![NO_ALERT.to_string()]),
+                ("projects/demo/export.md", NoteAction::Proposed, vec!["The CSV export was removed.".to_string(), "The CSV export was removed.".to_string()]),
+            ]
+        );
+        // A statement whose only effect is on a note it did not name waits as a whole.
+        let alone = json!({"summary": "s", "removals": [], "changes": [], "stated": [], "followups": [followup(ALERT_NOTE, "updates", &[ALERT_WORDS], &[1])]});
+        let plan = run(&[approved(NO_ALERT)], alone).unwrap();
+        assert!(plan.rendered.is_empty() && plan.followups.len() == 1);
+    }
+
+    #[test]
+    fn a_followup_quotes_a_note_of_the_statements_folder_word_for_word_and_is_the_only_change_to_it() {
+        let rejected = |candidates: &[Candidate], held: Value, changes: Value| {
+            run(candidates, json!({"summary": "s", "removals": [], "stated": [], "changes": changes, "followups": [held]})).unwrap_err().message
+        };
+        let one = [approved(NO_ALERT)];
+        assert!(rejected(&one, followup(ALERT_NOTE, "updates", &["Jobs raise alerts."], &[1]), json!([])).contains("word for word"));
+        assert!(rejected(&one, followup(ALERT_NOTE, "updates", &[" "], &[1]), json!([])).contains("Quote at least one passage"));
+        assert!(rejected(&one, followup("projects/demo/gone.md", "updates", &["x"], &[1]), json!([])).contains("does not exist"));
+        assert!(rejected(&one, followup("projects/other/alerts.md", "updates", &["x"], &[1]), json!([])).contains("Invalid memory path"));
+        assert!(rejected(&one, followup("common/style.md", "updates", &["Answer in short sentences."], &[1]), json!([])).contains("does not have the scope"));
+        assert!(rejected(&one, followup(ALERT_NOTE, "updates", &[ALERT_WORDS], &[3]), json!([])).contains("not approved"));
+        let also_added = json!([{"path": ALERT_NOTE, "title": "", "body": "", "basis": [1], "edits": [add("Quiet", NO_ALERT)]}]);
+        assert!(rejected(&one, followup(ALERT_NOTE, "updates", &[ALERT_WORDS], &[1]), also_added).contains("twice"));
+        let named = [bound(NO_ALERT, RelationKind::Differs, ALERT_NOTE)];
+        assert!(rejected(&named, followup(ALERT_NOTE, "updates", &[ALERT_WORDS], &[1]), json!([])).contains("edit or remove that note instead"));
+    }
+
+    #[test]
+    fn a_note_that_already_states_a_statement_is_listed_and_left_as_it_is() {
+        let stated = |path: &str, quotes: &[&str]| json!({"summary": "s", "removals": [], "changes": [], "followups": [], "stated": [{"path": path, "quotes": quotes, "basis": [1]}]});
+        let plan = run(&[approved("Every finished job raises a desktop alert.")], stated(ALERT_NOTE, &[ALERT_WORDS])).unwrap();
+        assert!(plan.rendered.is_empty() && plan.removed.is_empty() && plan.followups.is_empty());
+        assert_eq!(plan.result.notes, vec![NoteResult { path: ALERT_NOTE.into(), action: NoteAction::Unchanged, items: vec!["Every finished job raises a desktop alert.".into()] }]);
+        // What a shared note says holds for this project as well; a note of this project does not reach the others.
+        assert!(run(&[approved("Answer in short sentences.")], stated("common/style.md", &["Answer in short sentences."])).is_ok());
+        let shared = Candidate { scope: Scope::Common, ..approved("Every finished job raises a desktop alert.") };
+        assert!(run(&[shared], stated(ALERT_NOTE, &[ALERT_WORDS])).unwrap_err().message.contains("Write it into a note under common/"));
+        assert!(run(&[approved(NO_ALERT)], stated(ALERT_NOTE, &["No job raises an alert."])).unwrap_err().message.contains("word for word"));
+        // A statement that changes a note it names is not done by saying another note states it.
+        let named = bound(NO_ALERT, RelationKind::Differs, ALERT_NOTE);
+        assert!(run(&[named], stated("projects/demo/export.md", &["The export pages through rows."])).unwrap_err().message.contains("must be edited"));
     }
 
     #[test]
@@ -581,7 +784,7 @@ mod tests {
             let prompt = prompts.borrow().last().unwrap().clone();
             assert!(prompt.contains(&format!(r#""relation":{{"type":"obsolete","note":"projects/demo/export.md","note_changed":{changed}}}"#)), "{prompt}");
         }
-        for word in ["`note_changed`", "`scope`", "`basis`", "`previous_failure`", "`user_approved`"] {
+        for word in ["`note_changed`", "`scope`", "`basis`", "`previous_failure`", "`user_approved`", "`followups`", "`stated`", "`append`", "`add_section`"] {
             assert!(PROMPT.contains(word), "{word}");
         }
     }
@@ -627,6 +830,7 @@ mod tests {
             rendered: BTreeMap::from([("projects/demo/alerts.md".to_string(), "# Alerts\n\nnew\n".to_string())]),
             removed: BTreeSet::from(["projects/demo/export.md".to_string()]),
             result: ApplyResult::default(),
+            followups: Vec::new(),
         };
         apply(dir.path(), &plan).unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("alerts.md")).unwrap(), "# Alerts\n\nnew\n");
@@ -663,6 +867,7 @@ mod tests {
             ]),
             removed: BTreeSet::from(["projects/demo/export.md".to_string()]),
             result: ApplyResult::default(),
+            followups: Vec::new(),
         };
         // Nothing was written yet: there is nothing to take back.
         assert_eq!(undo(dir.path(), &plan).unwrap(), 0);

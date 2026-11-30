@@ -551,7 +551,7 @@ mod tests {
     // Codex accepts a schema only when every object lists all of its properties as required.
     #[test]
     fn every_schema_requires_every_property_of_every_object_for_strict_output() {
-        for (schema, count) in [(crate::prepare::schema(), 3), (crate::integrate::schema(), 4)] {
+        for (schema, count) in [(crate::integrate::schema(), 6)] {
             let all = objects(&schema);
             assert_eq!(all.len(), count);
             for object in all {

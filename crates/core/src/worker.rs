@@ -4,12 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::candidate::{ApplyResult, ApplyStatus, Batch, Origin};
+use crate::candidate::{ApplyResult, ApplyStatus, Batch, NoteAction, Origin};
 use crate::cleanup::{self, Target};
 use crate::error::{Error, Failure, Result};
-use crate::integrate::{self, Plan};
+use crate::integrate::{self, Ask, Plan};
 use crate::notes;
-use crate::prepare::{self, Ask, Waiting};
+use crate::prepare;
 use crate::proposal::summary_with_log;
 use crate::qmd::Qmd;
 use crate::queue::{Activity, Job, Queue, Status};
@@ -50,11 +50,12 @@ pub fn apply_run_id(batch: i64) -> String {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
     /// A step of a session offered candidates for the user to review.
-    Offered { project: String, candidates: usize, left_out: usize },
+    Offered { project: String, candidates: usize },
     /// A session held nothing to remember.
     Nothing { project: String },
-    /// Approved candidates were written into the notes.
-    Applied { project: String, notes: Vec<String>, summary: String, candidates: usize, auto: bool },
+    /// Approved candidates were written into `notes`. `to_review` changes to other notes, which
+    /// no approved candidate named, wait for the user as new candidates.
+    Applied { project: String, notes: Vec<String>, summary: String, candidates: usize, auto: bool, to_review: usize },
     Skipped { reason: String },
     CaughtUp,
     Failed { project: Option<String>, message: String, gave_up: bool, next_attempt_at: i64 },
@@ -118,8 +119,9 @@ fn prune_reviews(folder: &Path) {
     }
 }
 
-/// Read what a session marked since its last step and store what that offers. No note is touched.
-fn offer(queue: &Queue, settings: &Settings, paths: &Paths, ask: Ask, job: &Job, reporter: &dyn Reporter) -> Result<Outcome> {
+/// Read what a session marked since its last step and store what that offers. No note is
+/// touched and no model is called.
+fn offer(queue: &Queue, settings: &Settings, paths: &Paths, job: &Job, reporter: &dyn Reporter) -> Result<Outcome> {
     let session = match session::read(job, &paths.recorder_workdir())? {
         Reading::Skip(reason) => {
             queue.skip(&job.id, &reason, now())?;
@@ -136,24 +138,14 @@ fn offer(queue: &Queue, settings: &Settings, paths: &Paths, ask: Ask, job: &Job,
     reporter.started(&Work::Session(job.clone()), &session.project);
     let root = settings.knowledge_root();
     let notes = notes::load_scope(&root, &session.project)?;
-    let withdrawn = &session.marks.withdrawn;
-    // What this step withdraws leaves the list, so the model is not asked to compare with it.
-    let waiting: Vec<Waiting> = queue
-        .waiting_candidates()?
-        .into_iter()
-        .filter(|candidate| candidate.project == session.project && !(candidate.job_id == job.id && withdrawn.contains(&candidate.mark)))
-        .map(|candidate| Waiting { id: candidate.id, kind: candidate.kind, text: candidate.text })
-        .collect();
-    let artifacts = paths.reviews().join(format!("{}-{}", job.id, session.end_line));
-    let prepared = prepare::prepare(&session, &notes, &waiting, &root, previous_failure(job.attempts, job.last_error.as_deref()), &artifacts, ask)?;
-    prune_reviews(&paths.reviews());
+    let offered = prepare::prepare(&session, &notes, &root);
     let origin = Origin { job_id: &job.id, session_id: &session.parsed.session_id, provider: job.provider, project: &session.project };
-    let done = queue.store_candidates(&origin, session.end_line, &session.end_hash, job.requests, &prepared.offered, &prepared.left_out, withdrawn, now())?;
+    let done = queue.store_candidates(&origin, session.end_line, &session.end_hash, job.requests, &offered, &session.marks.withdrawn, now())?;
     announce(queue, job, Some(&session.project), done, reporter)?;
-    if prepared.offered.is_empty() {
+    if offered.is_empty() {
         return Ok(Outcome::Nothing { project: session.project.clone() });
     }
-    Ok(Outcome::Offered { project: session.project.clone(), candidates: prepared.offered.len(), left_out: prepared.left_out.len() })
+    Ok(Outcome::Offered { project: session.project.clone(), candidates: offered.len() })
 }
 
 /// Tell the user what a session offered, once it has ended and the last of it is read. Every
@@ -226,14 +218,16 @@ fn write(queue: &Queue, settings: &Settings, paths: &Paths, ask: Ask, index: &dy
     }
     index.reindex(&root)?;
     queue.finish_batch(batch.id, now())?;
-    let notes = result.notes.iter().map(|note| note.path.clone()).collect();
-    Ok(Outcome::Applied { project: batch.project.clone(), notes, summary: result.summary, candidates: batch.candidates, auto: batch.auto })
+    let notes = result.notes.iter().filter(|note| note.action.writes()).map(|note| note.path.clone()).collect();
+    let to_review = result.notes.iter().filter(|note| note.action == NoteAction::Proposed).map(|note| note.items.len()).sum();
+    Ok(Outcome::Applied { project: batch.project.clone(), notes, summary: result.summary, candidates: batch.candidates, auto: batch.auto, to_review })
 }
 
-/// Write the notes of a plan. Once they are all written the batch counts as applied.
+/// Write the notes of a plan. Once they are all written the batch counts as applied, and the
+/// changes the plan could not make wait for the user.
 fn put(queue: &Queue, root: &Path, batch: &Batch, state: Writing) -> Result<(ApplyResult, Vec<String>)> {
     integrate::apply(root, &state.plan)?;
-    queue.batch_written(batch.id, &state.plan.result, &state.reviewed, now())?;
+    queue.batch_written(batch.id, &state.plan.result, &state.reviewed, &state.plan.followups, now())?;
     Ok((state.plan.result, state.reviewed))
 }
 
@@ -275,12 +269,8 @@ fn activity(work: &Work, outcome: &Outcome, fallback: Provider) -> Option<Activi
     };
     let base = |kind: &str, project: Option<String>| Activity { id: 0, at: now(), job_id: work.id(), provider, project, kind: kind.into(), summary: None, notes: Vec::new(), error: None };
     Some(match outcome {
-        Outcome::Offered { project, candidates, left_out, .. } => {
-            // An entry of the activity says what happened then; how many still wait is shown next to it from the queue.
-            let offered = format!("{} offered", plural(*candidates, "candidate", "candidates"));
-            let summary = if *left_out == 0 { offered } else { format!("{offered}, {left_out} already in your notes") };
-            Activity { summary: Some(summary), ..base("offered", Some(project.clone())) }
-        }
+        // An entry of the activity says what happened then; how many still wait is shown next to it from the queue.
+        Outcome::Offered { project, candidates } => Activity { summary: Some(format!("{} offered", plural(*candidates, "candidate", "candidates"))), ..base("offered", Some(project.clone())) },
         Outcome::Nothing { project } => Activity { summary: Some("Nothing to remember in this part of the session.".into()), ..base("no_change", Some(project.clone())) },
         Outcome::Applied { project, notes, summary, .. } => Activity { summary: Some(summary.clone()), notes: notes.clone(), ..base("recorded", Some(project.clone())) },
         Outcome::Skipped { reason } => Activity { summary: Some(reason.clone()), ..base("skipped", known_project) },
@@ -299,7 +289,7 @@ pub fn step(queue: &Queue, settings: &Settings, paths: &Paths, ask: Ask, index: 
         };
         (Work::Apply(batch), outcome)
     } else if let Some(job) = queue.next_job(now())? {
-        let outcome = match offer(queue, settings, paths, ask, &job, reporter) {
+        let outcome = match offer(queue, settings, paths, &job, reporter) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let project = queue.get(&job.id)?.and_then(|current| current.project);
@@ -439,7 +429,7 @@ pub fn discard(queue: &Queue, paths: &Paths, id: &str, now: i64) -> Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::candidate::{Kind, NoteAction, Scope, Speaker, State};
+    use crate::candidate::{Kind, RelationKind, Scope, Speaker, State};
     use crate::mark;
     use crate::queue::MAX_REJECTED_ATTEMPTS;
     use crate::transcript::{compressed_path, prefix_hash};
@@ -568,15 +558,6 @@ mod tests {
         }
     }
 
-    fn unrelated() -> Value {
-        json!({"type": "new", "note": "", "quotes": []})
-    }
-
-    /// The model's answer for a step with one mark that no note and no waiting candidate states.
-    fn placement() -> Value {
-        json!({"marks": [{"mark": 0, "waiting": 0, "relation": unrelated()}]})
-    }
-
     fn new_note() -> Value {
         json!({"summary": "Recorded the alert decision.", "removals": [], "changes": [{"path": "projects/demo/alerts.md", "title": "No desktop alert for finished jobs", "body": "Finished jobs raise no desktop alert (user decision, 2026-11-05).", "edits": [], "basis": [1]}]})
     }
@@ -598,8 +579,8 @@ mod tests {
         let fixture = fixture();
         let (index, seen) = (FakeIndex::default(), Seen::default());
         let job = fixture.queue.enqueue(Provider::Claude, &decided(&fixture), true, 100).unwrap();
-        let (_, outcome) = run(&fixture, &index, &seen, vec![placement()]).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1, left_out: 0 });
+        let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1 });
         // The session has ended and all of it is read, so the user is told.
         assert_eq!(seen.ended.borrow().as_slice(), [("demo".to_string(), 1)]);
         let waiting = fixture.queue.waiting_candidates().unwrap();
@@ -613,7 +594,7 @@ mod tests {
 
         fixture.queue.approve_candidates(&[waiting[0].id], false, 200).unwrap();
         let (work, outcome) = run(&fixture, &index, &seen, vec![new_note()]).unwrap();
-        assert_eq!(outcome, Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/alerts.md".into()], summary: "Recorded the alert decision.".into(), candidates: 1, auto: false });
+        assert_eq!(outcome, Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/alerts.md".into()], summary: "Recorded the alert decision.".into(), candidates: 1, auto: false, to_review: 0 });
         let text = fs::read_to_string(&note).unwrap();
         assert!(text.contains("# No desktop alert for finished jobs") && text.contains("authority: \"user_decision\""));
         // The source line carries the day the words were said, as the clock of this PC showed it.
@@ -627,6 +608,40 @@ mod tests {
         assert_eq!(recent.iter().map(|entry| (entry.kind.as_str(), entry.job_id.clone())).collect::<Vec<_>>(), vec![("recorded", work.id()), ("offered", job.clone())]);
         assert_eq!(recent[1].summary.as_deref(), Some("1 candidate offered"));
         assert_eq!(seen.started.borrow().as_slice(), [format!("{job}:demo"), format!("{}:demo", work.id())]);
+    }
+
+    #[test]
+    fn a_note_the_approval_did_not_name_is_left_as_it_is_and_its_change_waits_until_the_user_approves_it() {
+        let fixture = fixture();
+        let (index, seen) = (FakeIndex::default(), Seen::default());
+        let folder = fixture.settings.knowledge_root().join("projects").join("demo");
+        fs::create_dir_all(&folder).unwrap();
+        let before = "# Alerts\n\nEvery finished job raises a desktop alert.\n";
+        fs::write(folder.join("alerts.md"), before).unwrap();
+        fixture.queue.enqueue(Provider::Claude, &decided(&fixture), true, 100).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
+        let approved = fixture.queue.waiting_candidates().unwrap()[0].clone();
+        fixture.queue.approve_candidates(&[approved.id], false, 200).unwrap();
+
+        let held = json!({"summary": "Recorded the alert decision.", "removals": [], "stated": [],
+            "changes": [{"path": "projects/demo/quiet-jobs.md", "title": "Quiet jobs", "body": "Finished jobs raise no desktop alert.", "edits": [], "basis": [1]}],
+            "followups": [{"path": "projects/demo/alerts.md", "change": "updates", "quotes": ["Every finished job raises a desktop alert."], "basis": [1]}]});
+        let (_, outcome) = run(&fixture, &index, &seen, vec![held]).unwrap();
+        assert_eq!(outcome, Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/quiet-jobs.md".into()], summary: "Recorded the alert decision.".into(), candidates: 1, auto: false, to_review: 1 });
+        assert_eq!(fs::read_to_string(folder.join("alerts.md")).unwrap(), before);
+        assert_eq!(fixture.queue.candidate(approved.id).unwrap().unwrap().state, State::Applied);
+        let next = fixture.queue.waiting_candidates().unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!((next[0].text.as_str(), next[0].mark.as_str(), next[0].relation.kind, next[0].relation.note.as_str()), (approved.text.as_str(), "a1b2c3", RelationKind::Differs, "projects/demo/alerts.md"));
+
+        // Approved in its turn, the note it names is the one that changes.
+        fixture.queue.approve_candidates(&[next[0].id], false, 300).unwrap();
+        let edit = json!({"summary": "Alerts are off for finished jobs.", "removals": [], "followups": [], "stated": [],
+            "changes": [{"path": "projects/demo/alerts.md", "title": "", "body": "", "basis": [1], "edits": [{"op": "replace", "find": "Every finished job raises a desktop alert.", "section": "", "heading": "", "text": "Finished jobs raise no desktop alert."}]}]});
+        let (_, outcome) = run(&fixture, &index, &seen, vec![edit]).unwrap();
+        assert!(matches!(&outcome, Outcome::Applied { notes, to_review: 0, .. } if notes == &vec!["projects/demo/alerts.md".to_string()]), "{outcome:?}");
+        assert!(fs::read_to_string(folder.join("alerts.md")).unwrap().contains("Finished jobs raise no desktop alert."));
+        assert!(fixture.queue.waiting_candidates().unwrap().is_empty());
     }
 
     #[test]
@@ -648,41 +663,22 @@ mod tests {
         let (index, seen) = (FakeIndex::default(), Seen::default());
         let transcript = decided(&fixture);
         fixture.queue.enqueue(Provider::Claude, &transcript, false, 100).unwrap();
-        run(&fixture, &index, &seen, vec![placement()]).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
         let mut text = fs::read_to_string(&transcript).unwrap();
         text.push_str(&format!("{}\n", mark_record(&fixture, "d4e5f6", "Failed jobs raise no desktop alert either.", None)));
         text.push_str(&format!("{}\n", mark_record(&fixture, "0f0f0f", "Finished jobs raise no alert of any kind.", Some("a1b2c3"))));
         fs::write(&transcript, text).unwrap();
         fixture.queue.enqueue(Provider::Claude, &transcript, true, 200).unwrap();
-        let asked = RefCell::new(String::new());
-        let mut ask = |prompt: &str, _: &Value, _: &Path| {
-            *asked.borrow_mut() = prompt.to_string();
-            Ok(json!({"marks": [{"mark": 0, "waiting": 0, "relation": unrelated()}, {"mark": 1, "waiting": 0, "relation": unrelated()}]}))
-        };
-        step(&fixture.queue, &fixture.settings, &fixture.paths, &mut ask, &index, &seen).unwrap().unwrap();
-        // The replaced candidate is not shown to the model as one that waits.
-        assert!(asked.borrow().contains("\"waiting\":[]"), "{}", asked.borrow());
+        let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 2 });
         let waiting: Vec<String> = fixture.queue.waiting_candidates().unwrap().into_iter().map(|candidate| candidate.mark).collect();
         assert_eq!(waiting, vec!["d4e5f6".to_string(), "0f0f0f".to_string()]);
-    }
-
-    #[test]
-    fn an_answer_the_program_rejects_is_retried_with_the_reason_and_writes_nothing() {
-        let fixture = fixture();
-        let (index, seen) = (FakeIndex::default(), Seen::default());
-        let job = fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
-        let invented = json!({"marks": [{"mark": 3, "waiting": 0, "relation": unrelated()}]});
-        let (_, outcome) = run(&fixture, &index, &seen, vec![invented]).unwrap();
-        assert!(matches!(&outcome, Outcome::Failed { message, gave_up: false, .. } if message.contains("no mark at position 3")), "{outcome:?}");
-        assert!(fixture.queue.waiting_candidates().unwrap().is_empty());
-        let stored = fixture.queue.get(&job).unwrap().unwrap();
-        assert_eq!((stored.status, stored.cursor_line, stored.attempts), (Status::Pending, 0, 1));
     }
 
     /// A candidate offered, approved, and its plan made: the state of a batch about to write.
     fn planned(fixture: &Fixture, index: &FakeIndex, seen: &Seen, auto: bool) -> (i64, i64, Plan) {
         fixture.queue.enqueue(Provider::Claude, &decided(fixture), false, 100).unwrap();
-        run(fixture, index, seen, vec![placement()]).unwrap();
+        run(fixture, index, seen, Vec::new()).unwrap();
         let id = fixture.queue.waiting_candidates().unwrap()[0].id;
         let batch = fixture.queue.approve_candidates(&[id], auto, 200).unwrap()[0];
         let members = fixture.queue.batch_candidates(batch).unwrap();
@@ -708,7 +704,7 @@ mod tests {
         let fixture = fixture();
         let (index, seen) = (FakeIndex { failing: RefCell::new(1), ..FakeIndex::default() }, Seen::default());
         fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
-        run(&fixture, &index, &seen, vec![placement()]).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
         let id = fixture.queue.waiting_candidates().unwrap()[0].id;
         let batch = fixture.queue.approve_candidates(&[id], false, 200).unwrap()[0];
         let (_, outcome) = run(&fixture, &index, &seen, vec![new_note()]).unwrap();
@@ -726,7 +722,7 @@ mod tests {
         // When it is due again only the index is refreshed: the model is not asked and the note is not rewritten.
         fixture.queue.connection.execute("UPDATE applies SET next_attempt_at = 0", []).unwrap();
         let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
-        assert_eq!(outcome, Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/alerts.md".into()], summary: "Recorded the alert decision.".into(), candidates: 1, auto: false });
+        assert_eq!(outcome, Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/alerts.md".into()], summary: "Recorded the alert decision.".into(), candidates: 1, auto: false, to_review: 0 });
         assert_eq!(fs::read_to_string(&note).unwrap(), written);
         assert_eq!((fixture.queue.batch(batch).unwrap().unwrap().status, *index.refreshed.borrow()), (ApplyStatus::Done, 1));
     }
@@ -815,7 +811,7 @@ mod tests {
         let transcript = decided(&fixture);
         // A compaction: the session goes on, so nothing is announced yet.
         let job = fixture.queue.enqueue(Provider::Claude, &transcript, false, 100).unwrap();
-        run(&fixture, &index, &seen, vec![placement()]).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
         assert!(seen.ended.borrow().is_empty());
         // The session ends without another word. What the earlier step found is announced now.
         fixture.queue.enqueue(Provider::Claude, &transcript, true, 200).unwrap();
@@ -830,37 +826,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_ends_while_one_of_its_steps_is_with_the_model_is_read_again() {
-        let fixture = fixture();
-        let (index, seen) = (FakeIndex::default(), Seen::default());
-        let transcript = decided(&fixture);
-        let job = fixture.queue.enqueue(Provider::Claude, &transcript, false, 100).unwrap();
-        // While the model answers, the user decides one more thing, the session marks it and ends.
-        let mut ask = |_: &str, _: &Value, _: &Path| {
-            let more = json!({"type": "user", "uuid": "u2", "userType": "external", "timestamp": "2026-11-05T12:05:00Z", "cwd": fixture.dir.path().join("demo").to_string_lossy(), "sessionId": "sess-1", "message": {"content": "Also keep the status panel."}});
-            let mut text = fs::read_to_string(&transcript).unwrap();
-            text.push_str(&format!("{more}\n{}\n", mark_record(&fixture, "b7b7b7", "The status panel stays.", None)));
-            fs::write(&transcript, text).unwrap();
-            fixture.queue.enqueue(Provider::Claude, &transcript, true, 150).unwrap();
-            Ok(placement())
-        };
-        step(&fixture.queue, &fixture.settings, &fixture.paths, &mut ask, &index, &seen).unwrap().unwrap();
-        let open = fixture.queue.get(&job).unwrap().unwrap();
-        assert_eq!((open.status, open.cursor_line, open.ended), (Status::Pending, 3, true));
-        assert!(seen.ended.borrow().is_empty());
-        // The next step reads the lines that were added and then tells the user of both candidates.
-        let (_, outcome) = run(&fixture, &index, &seen, vec![placement()]).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1, left_out: 0 });
-        assert_eq!(seen.ended.borrow().as_slice(), [("demo".to_string(), 2)]);
-        assert_eq!(fixture.queue.get(&job).unwrap().unwrap().status, Status::Done);
-    }
-
-    #[test]
     fn an_apply_that_fails_keeps_the_candidates_approved_for_a_retry() {
         let fixture = fixture();
         let (index, seen) = (FakeIndex::default(), Seen::default());
         fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
-        run(&fixture, &index, &seen, vec![placement()]).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
         let id = fixture.queue.waiting_candidates().unwrap()[0].id;
         let batch = fixture.queue.approve_candidates(&[id], false, 200).unwrap()[0];
         let unused = json!({"summary": "Nothing.", "changes": [], "removals": []});
@@ -877,7 +847,7 @@ mod tests {
         let fixture = fixture();
         let (index, seen) = (FakeIndex::default(), Seen::default());
         fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
-        run(&fixture, &index, &seen, vec![placement()]).unwrap();
+        run(&fixture, &index, &seen, Vec::new()).unwrap();
         let found = fixture.queue.waiting_candidates().unwrap()[0].created_at;
         let day = 86_400;
         assert_eq!(approve_overdue(&fixture.queue, &fixture.settings, found + 30 * day).unwrap(), 0);
@@ -907,8 +877,8 @@ mod tests {
         let fixture = fixture();
         let (index, seen) = (FakeIndex { missing: true, ..FakeIndex::default() }, Seen::default());
         fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
-        let (_, outcome) = run(&fixture, &index, &seen, vec![placement()]).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1, left_out: 0 });
+        let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1 });
         let waiting = fixture.queue.waiting_candidates().unwrap();
         fixture.queue.approve_candidates(&[waiting[0].id], false, now()).unwrap();
         let (work, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();

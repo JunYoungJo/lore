@@ -16,8 +16,6 @@ const RESULTS_SHOWN: usize = 500;
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub waiting: Vec<Candidate>,
-    /// What was left out of those sessions because a note already says it.
-    pub left_out: Vec<Candidate>,
     /// Approved batches that are being written or wait their turn.
     pub applying: Vec<Batch>,
     pub failed: Vec<Batch>,
@@ -82,7 +80,6 @@ pub fn get_candidates(state: State<'_, AppState>) -> Result<Snapshot, String> {
     let settings = state.settings();
     Ok(Snapshot {
         waiting: queue.waiting_candidates().map_err(error)?,
-        left_out: queue.left_out().map_err(error)?,
         applying: queue.open_batches().map_err(error)?,
         failed: queue.failed_batches().map_err(error)?,
         applied: queue.applied_batches(RESULTS_SHOWN).map_err(error)?,

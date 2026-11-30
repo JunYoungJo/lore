@@ -55,19 +55,13 @@ to mark each decision, correction and lesson at once.
      every quoted passage is in it word for word. The agent read the note and knows the
      conversation, so its choice is not asked of a model again; the user sees the note and the
      passages before approving. A note that is not there, or lacks the words, is not used, and
-     the mark goes to the model like one that names no note.
-   - Without a mark left for the model, the step ends there and no model is called. Otherwise one
-     model call gets those marks (kind, text, scope), the candidates of the project that already wait, and where
-     the memory folder is; not the conversation. The model reads and searches the notes of
-     `common/` and the project's folder itself and, for each mark, says whether a note already
-     says this (`same`), says something this changes (`differs`), is about something this ends
-     (`obsolete`), or none (`new`), and quotes the passages of that note; and whether a waiting
-     candidate already states it. It does not change what a mark says. The program checks that
-     the answer has one entry for every mark, that the note is one of `common/` or the project's
-     notes and that the passages are in it word for word.
-   A mark that a waiting candidate states is not offered again. Candidates that are `same` are
-   kept only as a count ("already in your notes"). The rest wait. A session that works for
-   another agent (every input of the step is an agent's message) is passed over with its marks.
+     the mark is offered as new content.
+   - No model is called. Every mark becomes a candidate that waits; one that names no note is
+     new content (`new`), whatever the notes say about it. Comparing marks with the notes before
+     the user sees them would only hide a few that a note already states, and it would be done
+     again when they are written, where it decides what changes. So it is done there once (see
+     Apply). A session that works for another agent (every input of the step is an agent's
+     message) is passed over with its marks.
 3. **Review.** The Candidates window lists what waits, grouped by session. The user goes
    through it one candidate at a time: rewords the sentence if needed, chooses project or all
    projects for new content, and decides approve, discard or later. Each decision moves on to
@@ -81,22 +75,41 @@ to mark each decision, correction and lesson at once.
    together leaves out a candidate that arrived while the window was open until the user has
    looked at it, so nothing the user has not seen is approved or discarded. A discarded
    candidate does not come back. The window carries no sentences that explain how it works.
-4. **Apply.** Approved candidates of one project form an apply batch. One model call turns
-   them into note changes: new notes, targeted edits of existing notes, removals. The program
-   accepts the answer only if
-   - every change and removal names the approved candidates it rests on, and every approved
-     candidate is used by at least one change,
+4. **Apply.** Approved candidates of one project form an apply batch. One model call gets the
+   approved sentences, whose each is, and the note each named; not the conversation. It reads
+   and searches the notes of `common/` and the project's folder itself, and returns new notes,
+   targeted edits of existing notes, removals, `followups` and `stated`.
+   - The user approved a sentence together with the note it named. That note may be edited or
+     removed as the sentence requires. Any other note may only be added to (`append`,
+     `add_section`), with its title kept.
+   - A note that no approved candidate named, whose words an approved sentence changes or ends,
+     goes into `followups` with the passages it changes (`updates`) or ends (`retires`). It is not
+     touched. When the batch is written, each followup becomes a new waiting candidate: the same
+     sentence, kind, scope and quotations, of the same session and mark, bound to that note
+     (`differs` or `obsolete`, with the passages and the note's digest). The user decides it like
+     any other; approving it edits or removes that note in a later batch. Until then the new
+     sentence and the note that says otherwise are both in the folder. A sentence whose only
+     place is that note waits as a whole.
+   - A note that already states an approved sentence goes into `stated`, with the passages, and
+     nothing is written for that sentence. A note under `common/` states it for the project too.
+   The program accepts the answer only if
+   - every change, removal, followup and entry of `stated` names the approved candidates it rests
+     on, and every approved candidate is in at least one of them,
    - a statement goes only into notes of the folder its scope names: one about this project
      never enters a `common/` note, where every other project would read it, and one for all
-     projects never ends up only in the project's folder,
+     projects never ends up only in the project's folder; the same holds for a followup,
+   - a candidate that named a note changed or removed that note,
    - a removal names a note that an approved `obsolete` candidate showed the user, and the note
      still reads as it did then (its digest is kept with the candidate). A note that was added
      to since is edited instead: the user has not seen what was added,
-   - an edit targets an existing note of those folders, which the model reads itself, with the
-     same edit operations and checks as a cleanup (`replace` text occurs once, and so on),
+   - an edit targets an existing note of those folders with the same edit operations and checks
+     as a cleanup (`replace` text occurs once, and so on), and a note that no candidate in its
+     basis named gets only `append` and `add_section` and keeps its title,
+   - every passage of a followup or of `stated` is in its note word for word, and a note is in at
+     most one of the changes, the removals and the followups,
    - paths stay in `common/` and `projects/<project>/`.
-   Notes the user was not shown may be edited so that they agree with an approved candidate,
-   and the result lists them. They are never removed.
+   The result lists each note with what became of it: created, edited, removed, `proposed` (a
+   followup waits for the user) or `unchanged` (it already said the sentence).
    The model is told whose each statement is: `said_by` `user`, or `said_by` `agent` with
    `user_approved`, which says whether the user approved or confirmed it in the session. A
    candidate that carries the agent's words is the agent's, even when the user's approval is
@@ -118,7 +131,7 @@ it. A compaction offers candidates without a notification, since the session goe
 ## Interruptions and failures
 
 A session job is only read. Its states are pending, done, failed and skipped; it never holds a
-half-written note. A hook that arrives while a step of the same session is with the model is
+half-written note. A hook that arrives while a step of the same session is being read is
 counted, and the step leaves the job open when it finishes, so what was added to the session
 file in the meantime is read by a further step.
 
@@ -170,8 +183,8 @@ it writes, so a note that a sync brought in elsewhere does not invalidate it.
 | `transcript` | Turns and marks of a session file |
 | `session` | One step of a queued job: project, the marks since the last step, where it ends |
 | `candidate` | Candidate, evidence, relation; their storage in the app database |
-| `prepare` | The user's words a mark quotes, and the one call that relates the marks to the notes and to what waits: request, schema, checks |
-| `integrate` | apply: request, schema, checks, the notes to write |
+| `prepare` | What the marks of a step become: the user's words a mark quotes, and the note a mark names. No model |
+| `integrate` | apply: request, schema, checks, the notes to write and the note changes that wait for the user |
 | `worker` | One step: an apply batch if one is pending, else a queued session |
 | `proposal` | Note text: front matter, sections, edit operations, source list (shared with cleanup) |
 
@@ -186,11 +199,10 @@ it writes, so a note that a sync brought in elsewhere does not invalidate it.
 
 ## What the model is given
 
-- **No conversation is given.** Prepare gets the marks that name no note and Apply the approved candidates, each
-  with whose it is. Deciding what a turn meant and who meant it is left to the agent of the
+- **No conversation is given.** Apply gets the approved candidates, each with whose it is. Deciding what a turn meant and who meant it is left to the agent of the
   session, which saw the whole conversation. A model given a long conversation afterwards,
   in a file or in its prompt, sees part of it or mixes up who said what.
-- **The notes are read by the model.** Prepare and Apply name the memory folder, the folders
+- **The notes are read by the model.** Apply names the memory folder, the folders
   the project may change, and the qmd collections of those folders; the model searches and
   reads the notes it needs. No search by the program decides which notes the model sees. Both
   CLIs get one MCP server, the qmd server over this PC's index of the memory folder, defined as
@@ -200,8 +212,8 @@ it writes, so a note that a sync brought in elsewhere does not invalidate it.
   (`--add-dir`); reading outside it is refused. Codex runs in its read-only sandbox from the
   memory folder (`-C`); it can read elsewhere but cannot write. What each run read and searched
   is kept in `events.jsonl` next to its prompt and answer.
-- **The CLI runs with the user's setup, less what acts on its own.** Every model call (Prepare,
-  Apply, cleanup and sync comparisons) reads the user's own configuration: login, model
+- **The CLI runs with the user's setup, less what acts on its own.** Every model call (Apply,
+  cleanup and sync comparisons) reads the user's own configuration: login, model
   provider, the Codex `config.toml` with its sandbox and shell environment, and the user's
   global instructions (`CLAUDE.md`, `AGENTS.md`). What would act on its own, or adds tools and
   instructions meant for interactive work, is turned off, the same on every PC:

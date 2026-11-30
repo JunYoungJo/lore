@@ -72,8 +72,10 @@ fn ended(project: &str, candidates: usize) -> (&'static str, String) {
 /// window is not announced at all. An index that will be refreshed later needs no one's attention.
 fn report(work: &Work, outcome: &Outcome) -> Option<(&'static str, String)> {
     match outcome {
-        Outcome::Applied { project, notes, candidates, auto: true, .. } => {
-            Some(("Candidates approved automatically", format!("{project}: {} written into {}.", count(*candidates, "candidate", "candidates"), count(notes.len(), "note", "notes"))))
+        Outcome::Applied { project, notes, candidates, auto: true, to_review, .. } => {
+            let written = format!("{project}: {} written into {}.", count(*candidates, "candidate", "candidates"), count(notes.len(), "note", "notes"));
+            let body = if *to_review == 0 { written } else { format!("{written} {} to other notes {} for review.", count(*to_review, "change", "changes"), if *to_review == 1 { "waits" } else { "wait" }) };
+            Some(("Candidates approved automatically", body))
         }
         Outcome::Failed { project, message, gave_up, next_attempt_at } => {
             let target = project.clone().unwrap_or_else(|| "Session".into());
@@ -312,12 +314,15 @@ mod tests {
         assert_eq!(ended("demo", 2), ("Candidates to review", "demo: 2 candidates from the session that just ended. Open Lore to review.".into()));
         assert_eq!(ended("demo", 1).1, "demo: 1 candidate from the session that just ended. Open Lore to review.");
         // A step that offered candidates says nothing by itself: the session may go on.
-        assert_eq!(report(&session, &Outcome::Offered { project: "demo".into(), candidates: 2, left_out: 1 }), None);
+        assert_eq!(report(&session, &Outcome::Offered { project: "demo".into(), candidates: 2 }), None);
         assert_eq!(report(&session, &Outcome::Nothing { project: "demo".into() }), None);
         assert_eq!(report(&session, &Outcome::Unindexed { project: "demo".into(), message: "qmd failed".into(), next_attempt_at: 0 }), None);
-        let applied = |auto| Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/a.md".into()], summary: "s".into(), candidates: 3, auto };
-        assert_eq!(report(&session, &applied(false)), None);
-        assert_eq!(report(&session, &applied(true)).unwrap().1, "demo: 3 candidates written into 1 note.");
+        let applied = |auto, to_review| Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/a.md".into()], summary: "s".into(), candidates: 3, auto, to_review };
+        assert_eq!(report(&session, &applied(false, 1)), None);
+        assert_eq!(report(&session, &applied(true, 0)).unwrap().1, "demo: 3 candidates written into 1 note.");
+        // The user did not see this approval, so what it leaves to them is said.
+        assert_eq!(report(&session, &applied(true, 1)).unwrap().1, "demo: 3 candidates written into 1 note. 1 change to other notes waits for review.");
+        assert_eq!(report(&session, &applied(true, 2)).unwrap().1, "demo: 3 candidates written into 1 note. 2 changes to other notes wait for review.");
         let failed = Outcome::Failed { project: None, message: "qmd was not found.".into(), gave_up: true, next_attempt_at: 0 };
         assert_eq!(report(&session, &failed), Some(("Reading a session failed", "Session: qmd was not found. No more automatic retries.".into())));
     }
