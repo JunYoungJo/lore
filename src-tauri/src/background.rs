@@ -161,8 +161,9 @@ pub fn spawn(app: AppHandle) {
                 continue;
             }
             if let Err(error) = settings.validate() {
-                state.set_problem(Some(error.to_string()));
-                changed(&app);
+                if state.set_problem(Some(error.to_string())) {
+                    changed(&app);
+                }
                 state.wait(ERROR_WAIT);
                 continue;
             }
@@ -211,14 +212,14 @@ pub fn spawn(app: AppHandle) {
                 changed(&app);
                 continue;
             }
+            let mut approved = 0;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Candidates that waited out the set number of days are approved first, so that this turn can write them.
-                worker::approve_overdue(&queue, &settings, worker::now())?;
+                approved = worker::approve_overdue(&queue, &settings, worker::now())?;
                 let memory = settings.knowledge_root();
                 worker::step(&queue, &settings, &paths, &mut |prompt, schema, artifacts| recorder.request_json_reading(prompt, schema, artifacts, &memory), &qmd, &reporter)
             }));
             drop(operation);
-            changed(&app);
             match result {
                 Ok(Ok(Some((_, outcome)))) => {
                     // Notes are in the folder in both cases; in the second only the index is late.
@@ -226,8 +227,13 @@ pub fn spawn(app: AppHandle) {
                     unsent |= written;
                     look_for_cleanup |= written;
                     state.set_problem(None);
+                    changed(&app);
                 }
                 Ok(Ok(None)) => {
+                    // Every window reads its data again on each event, so a turn that changed nothing sends none.
+                    if approved > 0 {
+                        changed(&app);
+                    }
                     // New notes may have made a folder due. With automatic cleanup on, the due
                     // folders are cleaned now that the queue is idle, before the notes are shared.
                     if look_for_cleanup {

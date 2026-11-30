@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCheck, FileMinus, FilePen, FilePlus, LoaderCircle, TriangleAlert, type LucideIcon } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import { DiffView } from "@/components/DiffView";
 import * as api from "@/ipc/api";
 import type { ChangeKind, DiffRow, ReviewFile, ReviewSnapshot } from "@/ipc/contract";
@@ -79,7 +80,7 @@ export function ReviewApp() {
   const [committing, setCommitting] = useState(false);
   const waiting = useRef(true);
 
-  const load = useCallback(async () => {
+  const load = useMemo(() => coalesce(async () => {
     try {
       const next = await api.getReview();
       waiting.current = next.waiting;
@@ -89,7 +90,7 @@ export function ReviewApp() {
     } catch (failure) {
       setError(String(failure));
     }
-  }, []);
+  }), []);
 
   useEffect(() => {
     void api.beginReview().then(load, (failure) => setError(String(failure)));

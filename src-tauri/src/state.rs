@@ -260,8 +260,12 @@ impl AppState {
         lock(&self.problem).clone()
     }
 
-    pub fn set_problem(&self, problem: Option<String>) {
-        *lock(&self.problem) = problem;
+    /// Returns whether the problem shown is now different.
+    pub fn set_problem(&self, problem: Option<String>) -> bool {
+        let mut shown = lock(&self.problem);
+        let different = *shown != problem;
+        *shown = problem;
+        different
     }
 
     pub fn wake(&self) {

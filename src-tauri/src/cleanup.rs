@@ -166,13 +166,18 @@ pub async fn undo_cleanup(app: AppHandle, folder: String) -> Result<Option<Strin
 }
 
 #[tauri::command]
-pub fn set_auto_cleanup(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
-    let mut edited = state.settings();
-    edited.auto_cleanup = enabled;
-    settings::save(&state.paths.settings(), &edited).map_err(error)?;
-    state.replace_settings(edited);
-    changed(&app);
-    Ok(())
+pub async fn set_auto_cleanup(app: AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut edited = state.settings();
+        edited.auto_cleanup = enabled;
+        settings::save(&state.paths.settings(), &edited).map_err(error)?;
+        state.replace_settings(edited);
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(error)?
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, Download, ExternalLink, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Search, ShieldCheck, X } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { PreparedCommand, Provider, SetupCommand, SetupProgress, SetupSnapshot, ToolChecks } from "@/ipc/contract";
 import { SetupTerminal } from "@/components/SetupTerminal";
@@ -69,7 +70,7 @@ export function SetupApp() {
   const initialized = useRef(false);
   useTheme();
 
-  const refresh = useCallback(async () => {
+  const refresh = useMemo(() => coalesce(async () => {
     const next = await api.getSetup();
     setData(next);
     setProgress(next.progress);
@@ -81,7 +82,7 @@ export function SetupApp() {
       setMode(next.rootExists ? "existing" : "create");
     }
     return next;
-  }, []);
+  }), []);
 
   const checkTools = useCallback(async () => {
     setChecking(true);

@@ -47,7 +47,9 @@ pub fn run() {
             let progress = lore_core::setup::progress(&handle.state::<state::AppState>().paths).unwrap_or_default();
             let show_setup = first_launch || (!progress.completed && !progress.deferred && lore_core::setup::progress_path(&handle.state::<state::AppState>().paths).exists());
             if first_launch { lore_core::setup::save_progress(&handle.state::<state::AppState>().paths, &progress)?; }
-            setup::create_window(&handle, show_setup)?;
+            if show_setup {
+                setup::show_window(&handle)?;
+            }
             let opener = handle.clone();
             let _ = handle.notification().on_action(move |_| tray::open_popover(&opener));
             watch::spawn(handle.clone());
@@ -57,6 +59,8 @@ pub fn run() {
             updates::check_on_startup(handle);
             Ok(())
         })
+        // A command without `async` runs on the main thread, which also shows and hides the windows and
+        // takes their input. Only commands that touch nothing but memory or windows are synchronous.
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::get_queue,

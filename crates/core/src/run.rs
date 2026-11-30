@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,6 +19,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 pub const RECORDER_MARK: &str = "LORE_RECORDER";
+
+/// How soon a time limit changed in the settings reaches a command that is already running.
+const LIMIT_RECHECK: Duration = Duration::from_millis(100);
 
 pub type Limit = Arc<dyn Fn() -> Duration + Send + Sync>;
 
@@ -103,18 +107,25 @@ pub fn run_allow(command: &[String], cwd: &Path, env: &[(&str, String)], stdin: 
         }
         buffer
     });
+    let pid = child.id();
+    let (exited, exit) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = exited.send(child.wait());
+    });
     let started = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match exit.recv_timeout(LIMIT_RECHECK) {
+            Ok(status) => break status?,
+            Err(RecvTimeoutError::Disconnected) => return Err(Error::transient(format!("Could not wait for {program} to finish."))),
+            Err(RecvTimeoutError::Timeout) => {
+                let timeout = limit();
+                if started.elapsed() >= timeout {
+                    kill_tree(pid);
+                    let _ = exit.recv();
+                    return Err(Error::transient(format!("{program} was stopped after exceeding {} seconds.", timeout.as_secs())));
+                }
+            }
         }
-        let timeout = limit();
-        if started.elapsed() >= timeout {
-            kill_tree(child.id());
-            let _ = child.wait();
-            return Err(Error::transient(format!("{program} was stopped after exceeding {} seconds.", timeout.as_secs())));
-        }
-        thread::sleep(Duration::from_millis(100));
     };
     if let Some(writer) = writer {
         let _ = writer.join();

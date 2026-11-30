@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Eraser, FileText, FileX, LoaderCircle, TriangleAlert } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { CleanupFolder, CleanupItem, CleanupLast, CleanupSnapshot } from "@/ipc/contract";
 import { fileName, relativePhrase } from "@/format";
@@ -214,15 +215,7 @@ export function CleanupApp() {
   const [undoing, setUndoing] = useState(false);
   // The folders that are due are checked when the window opens and again after each run.
   const settled = useRef(false);
-  const loading = useRef(false);
-  const again = useRef(false);
-
-  const load = useCallback(async () => {
-    if (loading.current) {
-      again.current = true;
-      return;
-    }
-    loading.current = true;
+  const load = useMemo(() => coalesce(async () => {
     try {
       const next = await api.getCleanup();
       setSnapshot(next);
@@ -240,14 +233,8 @@ export function CleanupApp() {
       }
     } catch (failure) {
       setError(String(failure));
-    } finally {
-      loading.current = false;
-      if (again.current) {
-        again.current = false;
-        void load();
-      }
     }
-  }, []);
+  }), []);
 
   useEffect(() => {
     void load();

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronUp, FileCheck2, FileText, FileX, LoaderCircle, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { ApplyBatch, Candidate, CandidateKind, CandidateScope, CandidatesSnapshot, NoteResult } from "@/ipc/contract";
 import { minutesUntil, providerLabel, relativePhrase } from "@/format";
@@ -552,19 +553,12 @@ export function CandidatesApp() {
   const known = useRef<Set<number> | null>(null);
   // The order of the list as last loaded, so a candidate that leaves it is followed by the one after it.
   const order = useRef<number[]>([]);
-  const loading = useRef(false);
-  const again = useRef(false);
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   const side = useRef<HTMLElement>(null);
   // A row the user clicked is already where they look, so the list moves only for keys and buttons.
   const following = useRef(false);
 
-  const load = useCallback(async () => {
-    if (loading.current) {
-      again.current = true;
-      return;
-    }
-    loading.current = true;
+  const load = useMemo(() => coalesce(async () => {
     try {
       const served = await api.getCandidates();
       const next = { ...served, waiting: sessions(served.waiting).flat() };
@@ -588,14 +582,8 @@ export function CandidatesApp() {
       setUnseen((current) => new Set([...current, ...arrived].filter((id) => present.has(id))));
     } catch (failure) {
       setError(String(failure));
-    } finally {
-      loading.current = false;
-      if (again.current) {
-        again.current = false;
-        void load();
-      }
     }
-  }, []);
+  }), []);
 
   useEffect(() => {
     void load();

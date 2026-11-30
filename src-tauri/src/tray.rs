@@ -171,9 +171,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => open_popover(app),
             PAUSE_ITEM => {
                 let paused = pause_item.is_checked().unwrap_or(false);
-                if let Err(error) = set_paused(app, paused) {
-                    eprintln!("Could not save the pause setting: {error}");
-                }
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(error) = set_paused(&app, paused) {
+                        eprintln!("Could not save the pause setting: {error}");
+                    }
+                });
             }
             "quit" => app.exit(0),
             "update" => {

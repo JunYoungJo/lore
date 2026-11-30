@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
 
 #[derive(Serialize)]
@@ -93,14 +93,18 @@ pub async fn open_sync(app: AppHandle) -> std::result::Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_sync(state: State<'_, AppState>) -> std::result::Result<Snapshot, String> {
+pub async fn get_sync(app: AppHandle) -> std::result::Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || sync_snapshot(&app.state::<AppState>())).await.map_err(|e| e.to_string())
+}
+
+fn sync_snapshot(state: &AppState) -> Snapshot {
     let settings = state.settings();
     let root = settings.knowledge_root();
     let folder = sync::folder(&state.paths, &root);
     let stored = sync::state(&folder);
     let waiting = stored.comparisons.iter().find(|comparison| comparison.error.is_none());
     let retry = waiting.filter(|comparison| comparison.next_attempt_at > worker::now());
-    Ok(Snapshot {
+    Snapshot {
         root: root.to_string_lossy().into(),
         enabled: settings.sync_enabled,
         busy: state.syncing(),
@@ -114,44 +118,57 @@ pub fn get_sync(state: State<'_, AppState>) -> std::result::Result<Snapshot, Str
         comparison_retry_reason: retry.and_then(|comparison| comparison.last_failure.clone()),
         index_pending: stored.index_pending,
         items: stored.items,
+    }
+}
+
+#[tauri::command]
+pub async fn get_sync_item(app: AppHandle, id: String) -> std::result::Result<ItemView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let detail = sync::detail(&folder(&app.state::<AppState>()), &id).map_err(|e| e.to_string())?;
+        let files = detail
+            .files
+            .into_iter()
+            .map(|file| ItemFile {
+                rows: review::side_by_side(file.local.as_deref().unwrap_or(""), file.merged.as_deref().unwrap_or("")),
+                path: file.path,
+                base: file.base,
+                local: file.local,
+                remote: file.remote,
+                merged: file.merged,
+            })
+            .collect();
+        Ok(ItemView { item: detail.item, files, issue: detail.issue, sources: detail.sources })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_sync_item(state: State<'_, AppState>, id: String) -> std::result::Result<ItemView, String> {
-    let detail = sync::detail(&folder(&state), &id).map_err(|e| e.to_string())?;
-    let files = detail
-        .files
-        .into_iter()
-        .map(|file| ItemFile {
-            rows: review::side_by_side(file.local.as_deref().unwrap_or(""), file.merged.as_deref().unwrap_or("")),
-            path: file.path,
-            base: file.base,
-            local: file.local,
-            remote: file.remote,
-            merged: file.merged,
-        })
-        .collect();
-    Ok(ItemView { item: detail.item, files, issue: detail.issue, sources: detail.sources })
+pub async fn preview_sync_item(app: AppHandle, id: String, option: usize, custom_text: Option<String>) -> std::result::Result<BTreeMap<String, Vec<DiffRow>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let root = state.settings().knowledge_root();
+        let changes = sync::preview_item(&root, &folder(&state), &id, option, custom_text.as_deref()).map_err(|e| e.to_string())?;
+        Ok(changes.into_iter().map(|(path, (before, after))| (path, review::side_by_side(&before, &after))).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn preview_sync_item(state: State<'_, AppState>, id: String, option: usize, custom_text: Option<String>) -> std::result::Result<BTreeMap<String, Vec<DiffRow>>, String> {
-    let root = state.settings().knowledge_root();
-    let changes = sync::preview_item(&root, &folder(&state), &id, option, custom_text.as_deref()).map_err(|e| e.to_string())?;
-    Ok(changes.into_iter().map(|(path, (before, after))| (path, review::side_by_side(&before, &after))).collect())
-}
-
-#[tauri::command]
-pub fn set_sync_enabled(app: AppHandle, enabled: bool) -> std::result::Result<(), String> {
-    let state = app.state::<AppState>();
-    let mut settings = state.settings();
-    settings.sync_enabled = enabled;
-    settings::save(&state.paths.settings(), &settings).map_err(|e| e.to_string())?;
-    state.replace_settings(settings);
-    state.wake();
-    changed(&app);
-    Ok(())
+pub async fn set_sync_enabled(app: AppHandle, enabled: bool) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut settings = state.settings();
+        settings.sync_enabled = enabled;
+        settings::save(&state.paths.settings(), &settings).map_err(|e| e.to_string())?;
+        state.replace_settings(settings);
+        state.wake();
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -269,25 +286,37 @@ pub async fn resolve_sync_item(app: AppHandle, id: String, option: usize, custom
 }
 
 #[tauri::command]
-pub fn dismiss_sync_item(app: AppHandle, id: String) -> std::result::Result<(), String> {
-    sync::dismiss_item(&folder(&app.state::<AppState>()), &id).map_err(|e| e.to_string())?;
-    changed(&app);
-    Ok(())
+pub async fn dismiss_sync_item(app: AppHandle, id: String) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sync::dismiss_item(&folder(&app.state::<AppState>()), &id).map_err(|e| e.to_string())?;
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn retry_sync_comparison(app: AppHandle) -> std::result::Result<(), String> {
-    sync::retry_comparison(&folder(&app.state::<AppState>())).map_err(|e| e.to_string())?;
-    resume_comparisons(&app);
-    changed(&app);
-    Ok(())
+pub async fn retry_sync_comparison(app: AppHandle) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sync::retry_comparison(&folder(&app.state::<AppState>())).map_err(|e| e.to_string())?;
+        resume_comparisons(&app);
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn skip_sync_comparison(app: AppHandle) -> std::result::Result<(), String> {
-    sync::skip_comparisons(&folder(&app.state::<AppState>())).map_err(|e| e.to_string())?;
-    changed(&app);
-    Ok(())
+pub async fn skip_sync_comparison(app: AppHandle) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sync::skip_comparisons(&folder(&app.state::<AppState>())).map_err(|e| e.to_string())?;
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 static COMPARING: AtomicBool = AtomicBool::new(false);

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CircleCheck, FileText, GitCompare, LoaderCircle, Sparkles, TriangleAlert } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { DiffRow, SyncItem, SyncItemFile, SyncItemView, SyncSnapshot } from "@/ipc/contract";
 import { DiffView } from "@/components/DiffView";
@@ -163,11 +164,11 @@ export function SyncApp() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const alive = useRef(true);
 
-  const load = useCallback(async () => {
+  const load = useMemo(() => coalesce(async () => {
     const next = await api.getSync();
     if (alive.current) setSnapshot(next);
     return next;
-  }, []);
+  }), []);
   useEffect(() => {
     alive.current = true;
     void load().catch((failure) => setError(String(failure)));

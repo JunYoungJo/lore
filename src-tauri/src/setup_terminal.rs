@@ -117,32 +117,41 @@ pub fn setup_terminal_read(terminal: State<'_, Terminal>, after: u64) -> Result<
 }
 
 #[tauri::command]
-pub fn setup_terminal_input(terminal: State<'_, Terminal>, data: String) -> Result<(), String> {
+pub async fn setup_terminal_input(app: AppHandle, data: String) -> Result<(), String> {
     if data.len() > 64 * 1024 { return Err("Terminal input is too large.".into()); }
-    let slot = terminal.0.lock().map_err(err)?;
-    let mut session = slot.as_ref().ok_or("No setup command is running.")?.lock().map_err(err)?;
-    if !session.running { return Err("The setup command has finished.".into()); }
-    session.writer.write_all(data.as_bytes()).map_err(err)?;
-    session.writer.flush().map_err(err)
+    tauri::async_runtime::spawn_blocking(move || {
+        let terminal = app.state::<Terminal>();
+        let slot = terminal.0.lock().map_err(err)?;
+        let mut session = slot.as_ref().ok_or("No setup command is running.")?.lock().map_err(err)?;
+        if !session.running { return Err("The setup command has finished.".into()); }
+        session.writer.write_all(data.as_bytes()).map_err(err)?;
+        session.writer.flush().map_err(err)
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub fn setup_terminal_resize(terminal: State<'_, Terminal>, cols: u16, rows: u16) -> Result<(), String> {
-    let slot = terminal.0.lock().map_err(err)?;
-    if let Some(session) = slot.as_ref() {
-        if let Some(master) = session.lock().map_err(err)?.master.as_ref() { master.resize(size(cols, rows)).map_err(err)?; }
-    }
-    Ok(())
+pub async fn setup_terminal_resize(app: AppHandle, cols: u16, rows: u16) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let terminal = app.state::<Terminal>();
+        let slot = terminal.0.lock().map_err(err)?;
+        if let Some(session) = slot.as_ref() {
+            if let Some(master) = session.lock().map_err(err)?.master.as_ref() { master.resize(size(cols, rows)).map_err(err)?; }
+        }
+        Ok(())
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub fn setup_terminal_stop(terminal: State<'_, Terminal>) -> Result<(), String> {
-    let slot = terminal.0.lock().map_err(err)?;
-    if let Some(session) = slot.as_ref() {
-        let mut session = session.lock().map_err(err)?;
-        if session.running { session.stop().map_err(err)?; }
-    }
-    Ok(())
+pub async fn setup_terminal_stop(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let terminal = app.state::<Terminal>();
+        let slot = terminal.0.lock().map_err(err)?;
+        if let Some(session) = slot.as_ref() {
+            let mut session = session.lock().map_err(err)?;
+            if session.running { session.stop().map_err(err)?; }
+        }
+        Ok(())
+    }).await.map_err(err)?
 }
 
 impl Drop for Terminal {

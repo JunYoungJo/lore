@@ -88,7 +88,11 @@ pub fn end_review(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn get_review(state: State<'_, AppState>) -> Result<ReviewSnapshot, String> {
+pub async fn get_review(app: AppHandle) -> Result<ReviewSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || review_snapshot(&app.state::<AppState>())).await.map_err(error)?
+}
+
+fn review_snapshot(state: &AppState) -> Result<ReviewSnapshot, String> {
     let root = state.settings().knowledge_root();
     let waiting = state.current().is_some() || state.operation_busy();
     let mut snapshot = ReviewSnapshot { repository: review::is_repository(&root), waiting, root: root.to_string_lossy().replace('\\', "/"), files: Vec::new() };
@@ -114,11 +118,11 @@ pub fn get_review(state: State<'_, AppState>) -> Result<ReviewSnapshot, String> 
 }
 
 #[tauri::command]
-pub fn review_diff(state: State<'_, AppState>, path: String) -> Result<Vec<DiffRow>, String> {
+pub async fn review_diff(app: AppHandle, path: String) -> Result<Vec<DiffRow>, String> {
     if !review::is_note(&path) || path.split('/').any(|part| part == ".." || part.is_empty()) {
         return Err("This is not a memory note path.".into());
     }
-    review::file_diff(&state.settings().knowledge_root(), &path).map_err(error)
+    tauri::async_runtime::spawn_blocking(move || review::file_diff(&app.state::<AppState>().settings().knowledge_root(), &path).map_err(error)).await.map_err(error)?
 }
 
 #[tauri::command]

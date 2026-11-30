@@ -11,7 +11,7 @@ use lore_core::settings::{self, EditableSettings, Efforts, Models, Paths, Settin
 use lore_core::transcript::Provider;
 use lore_core::{diagnostics, platform, setup, worker};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -103,7 +103,12 @@ fn connections(settings: &Settings, paths: &Paths, hooks: &[HookStatus]) -> Vec<
 }
 
 #[tauri::command]
-pub fn get_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<Snapshot, String> {
+pub async fn get_snapshot(app: AppHandle) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot(&app)).await.map_err(error)?
+}
+
+fn snapshot(app: &AppHandle) -> Result<Snapshot, String> {
+    let state = app.state::<AppState>();
     let queue = Queue::open(&state.paths.database()).map_err(error)?;
     let now = worker::now();
     let settings = state.settings();
@@ -172,17 +177,22 @@ pub fn refresh_catalog(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn set_paused(app: AppHandle, paused: bool) -> Result<(), String> {
-    tray::set_paused(&app, paused)
+pub async fn set_paused(app: AppHandle, paused: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || tray::set_paused(&app, paused)).await.map_err(error)?
 }
 
 #[tauri::command]
-pub fn retry_job(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let queue = Queue::open(&state.paths.database()).map_err(error)?;
-    let retried = queue.retry(&id, worker::now()).map_err(error)?;
-    state.wake();
-    let _ = app.emit("state-changed", ());
-    Ok(retried)
+pub async fn retry_job(app: AppHandle, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let queue = Queue::open(&state.paths.database()).map_err(error)?;
+        let retried = queue.retry(&id, worker::now()).map_err(error)?;
+        state.wake();
+        let _ = app.emit("state-changed", ());
+        Ok(retried)
+    })
+    .await
+    .map_err(error)?
 }
 
 // Async and off the main thread: a job that has not started yet is named by opening its transcript.
@@ -213,15 +223,24 @@ pub async fn discard_job(app: AppHandle, id: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn clear_activity(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
-    let queue = Queue::open(&state.paths.database()).map_err(error)?;
-    let cleared = queue.clear_activity().map_err(error)?;
-    let _ = app.emit("state-changed", ());
-    Ok(cleared)
+pub async fn clear_activity(app: AppHandle) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = Queue::open(&app.state::<AppState>().paths.database()).map_err(error)?;
+        let cleared = queue.clear_activity().map_err(error)?;
+        let _ = app.emit("state-changed", ());
+        Ok(cleared)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: EditableSettings) -> Result<(), String> {
+pub async fn save_settings(app: AppHandle, settings: EditableSettings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_edited(&app, settings)).await.map_err(error)?
+}
+
+fn save_edited(app: &AppHandle, settings: EditableSettings) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let mut merged = state.settings().edited(settings);
     let moved = merged.knowledge_root != state.settings().knowledge_root;
     if moved && state.operation_busy() {
@@ -235,20 +254,24 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Edita
     if moved {
         // Another memory folder has other folders to clean up.
         state.set_due(Vec::new());
-        crate::cleanup::refresh_due(&app);
+        crate::cleanup::refresh_due(app);
     }
-    tray::refresh_tooltip(&app);
+    tray::refresh_tooltip(app);
     let _ = app.emit("state-changed", ());
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let manager = app.autolaunch();
-    let result = if enabled { manager.enable() } else { manager.disable() };
-    result.map_err(error)?;
-    let _ = app.emit("state-changed", ());
-    Ok(())
+pub async fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.autolaunch();
+        let result = if enabled { manager.enable() } else { manager.disable() };
+        result.map_err(error)?;
+        let _ = app.emit("state-changed", ());
+        Ok(())
+    })
+    .await
+    .map_err(error)?
 }
 
 fn inside(root: &Path, target: &Path) -> bool {
@@ -259,23 +282,32 @@ fn inside(root: &Path, target: &Path) -> bool {
 }
 
 #[tauri::command]
-pub fn open_note(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let root = state.settings().knowledge_root();
-    let target = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { root.join(&path) };
-    if !inside(&root, &target) {
-        return Err("Files outside the memory repository cannot be opened.".into());
-    }
-    app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>).map_err(error)
+pub async fn open_note(app: AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = app.state::<AppState>().settings().knowledge_root();
+        let target = if Path::new(&path).is_absolute() { PathBuf::from(&path) } else { root.join(&path) };
+        if !inside(&root, &target) {
+            return Err("Files outside the memory repository cannot be opened.".into());
+        }
+        app.opener().open_path(target.to_string_lossy().to_string(), None::<&str>).map_err(error)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
-pub fn open_folder(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<(), String> {
-    let folder = match kind.as_str() {
-        "knowledge" => state.settings().knowledge_root(),
-        "data" => state.paths.root.clone(),
-        _ => return Err("Unknown folder.".into()),
-    };
-    app.opener().open_path(folder.to_string_lossy().to_string(), None::<&str>).map_err(error)
+pub async fn open_folder(app: AppHandle, kind: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let folder = match kind.as_str() {
+            "knowledge" => state.settings().knowledge_root(),
+            "data" => state.paths.root.clone(),
+            _ => return Err("Unknown folder.".into()),
+        };
+        app.opener().open_path(folder.to_string_lossy().to_string(), None::<&str>).map_err(error)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]

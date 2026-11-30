@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use lore_core::{diagnostics, hooks, platform, qmd::{self, Qmd}, queue::Queue, run, settings, setup, transcript::Provider, worker};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_dialog::DialogExt;
 
@@ -13,14 +13,14 @@ fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn provider(value: &str) -> Result<Provider, String> { Provider::parse(value).ok_or_else(|| "Unknown AI tool.".into()) }
 fn changed(app: &AppHandle) { let _ = app.emit("state-changed", ()); }
 
-pub fn create_window(app: &AppHandle, visible: bool) -> Result<(), String> {
+pub fn show_window(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("setup") {
-        if visible { window.show().map_err(err)?; window.set_focus().map_err(err)?; }
-        return Ok(());
+        window.show().map_err(err)?;
+        return window.set_focus().map_err(err);
     }
     let window = WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into()))
         .title("Set up Lore").inner_size(1040.0, 790.0).min_inner_size(760.0, 640.0)
-        .decorations(false).center().visible(visible).build().map_err(err)?;
+        .decorations(false).center().build().map_err(err)?;
     crate::webview::harden(&window);
     // Closing retains the running command and saved step. Reopen from Settings.
     let handle = window.clone();
@@ -32,7 +32,7 @@ pub fn create_window(app: &AppHandle, visible: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_setup(app: AppHandle) -> Result<(), String> {
-    create_window(&app, true)
+    show_window(&app)
 }
 
 #[tauri::command]
@@ -53,7 +53,11 @@ pub struct Client {
 }
 
 #[tauri::command]
-pub fn get_setup(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn get_setup(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || setup_snapshot(&app.state::<AppState>())).await.map_err(err)?
+}
+
+fn setup_snapshot(state: &AppState) -> Result<Value, String> {
     let settings = state.settings();
     let cli = commands::cli_path();
     let clients: Vec<_> = [Provider::Codex, Provider::Claude].into_iter().map(|provider| {
@@ -88,7 +92,11 @@ pub fn get_setup(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn save_setup_progress(state: State<'_, AppState>, mut progress: setup::Progress) -> Result<(), String> {
+pub async fn save_setup_progress(app: AppHandle, progress: setup::Progress) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_progress(&app.state::<AppState>(), progress)).await.map_err(err)?
+}
+
+fn save_progress(state: &AppState, mut progress: setup::Progress) -> Result<(), String> {
     if progress.step > 5 { return Err("Unknown setup step.".into()); }
     // Starting the test is timestamped by the app, never by a client-supplied clock.
     let saved = setup::progress(&state.paths).map_err(err)?;
@@ -156,18 +164,26 @@ pub async fn open_integrations(app: AppHandle, section: Option<String>) -> Resul
 }
 
 #[tauri::command]
-pub fn setup_begin_test(state: State<'_, AppState>) -> Result<(), String> {
-    if state.settings().paused { return Err("Resume Lore recording from the tray before starting the test.".into()); }
-    let mut progress = setup::progress(&state.paths).map_err(err)?;
-    progress.completed = false;
-    progress.test_started_at = Some(worker::now());
-    progress.recall_confirmed = false;
-    setup::save_progress(&state.paths, &progress).map_err(err)
+pub async fn setup_begin_test(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if state.settings().paused { return Err("Resume Lore recording from the tray before starting the test.".into()); }
+        let mut progress = setup::progress(&state.paths).map_err(err)?;
+        progress.completed = false;
+        progress.test_started_at = Some(worker::now());
+        progress.recall_confirmed = false;
+        setup::save_progress(&state.paths, &progress).map_err(err)
+    }).await.map_err(err)?
 }
 
 // Detect newly installed commands without overwriting a working custom command.
 #[tauri::command]
-pub fn setup_detect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn setup_detect(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || detect(&app)).await.map_err(err)?
+}
+
+fn detect(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let mut settings = state.settings();
     for command in [&mut settings.commands.codex, &mut settings.commands.claude, &mut settings.commands.qmd] {
         if !diagnostics::command_available(command) { command.clear(); }
@@ -184,8 +200,8 @@ pub fn setup_detect(app: AppHandle, state: State<'_, AppState>) -> Result<(), St
     }
     settings::save(&state.paths.settings(), &settings).map_err(err)?;
     state.replace_settings(settings);
-    commands::refresh_catalog(&app);
-    changed(&app);
+    commands::refresh_catalog(app);
+    changed(app);
     Ok(())
 }
 
@@ -227,24 +243,31 @@ pub async fn setup_repository(app: AppHandle, path: String, create: bool) -> Res
 }
 
 #[tauri::command]
-pub fn setup_connect(app: AppHandle, state: State<'_, AppState>, provider: String, token: String) -> Result<(), String> {
-    if setup_terminal::running(&app) { return Err("Finish the setup terminal command before connecting.".into()); }
-    let provider = self::provider(&provider)?;
-    let cli = commands::cli_path();
-    if !platform::is_executable(&cli) { return Err("The bundled Lore CLI is missing. Repair the app installation first.".into()); }
-    setup::connect(&platform::home(), &state.paths, provider, &state.settings(), &token).map_err(err)?;
-    hooks::register_at(&hooks::config_path(provider), provider, &cli, worker::now()).map_err(err)?;
-    changed(&app);
-    Ok(())
+pub async fn setup_connect(app: AppHandle, provider: String, token: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if setup_terminal::running(&app) { return Err("Finish the setup terminal command before connecting.".into()); }
+        let provider = self::provider(&provider)?;
+        let cli = commands::cli_path();
+        if !platform::is_executable(&cli) { return Err("The bundled Lore CLI is missing. Repair the app installation first.".into()); }
+        let state = app.state::<AppState>();
+        setup::connect(&platform::home(), &state.paths, provider, &state.settings(), &token).map_err(err)?;
+        hooks::register_at(&hooks::config_path(provider), provider, &cli, worker::now()).map_err(err)?;
+        changed(&app);
+        Ok(())
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
-pub fn setup_disconnect(app: AppHandle, state: State<'_, AppState>, provider: String) -> Result<Vec<String>, String> {
-    if setup_terminal::running(&app) { return Err("Finish the setup terminal command before disconnecting.".into()); }
-    let provider = self::provider(&provider)?;
-    let kept = setup::disconnect(&platform::home(), &state.paths, provider).map_err(err)?;
+pub async fn setup_disconnect(app: AppHandle, provider: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || disconnect(&app, &provider)).await.map_err(err)?
+}
+
+fn disconnect(app: &AppHandle, provider: &str) -> Result<Vec<String>, String> {
+    if setup_terminal::running(app) { return Err("Finish the setup terminal command before disconnecting.".into()); }
+    let provider = self::provider(provider)?;
+    let kept = setup::disconnect(&platform::home(), &app.state::<AppState>().paths, provider).map_err(err)?;
     hooks::unregister_at(&hooks::config_path(provider), provider, worker::now()).map_err(err)?;
-    changed(&app);
+    changed(app);
     Ok(kept)
 }
 
@@ -366,23 +389,26 @@ fn prepare(settings: &settings::Settings, task: &str, remote: &str, path: &str, 
 }
 
 #[tauri::command]
-pub fn setup_prepare(state: State<'_, AppState>, task: String, remote: String, path: String, query: String) -> Result<Prepared, String> {
-    prepare(&state.settings(), &task, &remote, &path, &query)
+pub async fn setup_prepare(app: AppHandle, task: String, remote: String, path: String, query: String) -> Result<Prepared, String> {
+    tauri::async_runtime::spawn_blocking(move || prepare(&app.state::<AppState>().settings(), &task, &remote, &path, &query)).await.map_err(err)?
 }
 
 #[tauri::command]
-pub fn setup_run(app: AppHandle, state: State<'_, AppState>, request: RunRequest) -> Result<(), String> {
-    if state.setup_busy() { return Err("Wait for memory preparation to finish before running another command.".into()); }
-    let prepared = prepare(&state.settings(), &request.task, &request.remote, &request.path, &request.query)?;
-    if prepared.token != request.token { return Err("The command changed after preview. Prepare it again before running.".into()); }
-    setup_terminal::start(&app, &prepared.argv, &prepared.cwd, &prepared.env, request.cols, request.rows)
+pub async fn setup_run(app: AppHandle, request: RunRequest) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if state.setup_busy() { return Err("Wait for memory preparation to finish before running another command.".into()); }
+        let prepared = prepare(&state.settings(), &request.task, &request.remote, &request.path, &request.query)?;
+        if prepared.token != request.token { return Err("The command changed after preview. Prepare it again before running.".into()); }
+        setup_terminal::start(&app, &prepared.argv, &prepared.cwd, &prepared.env, request.cols, request.rows)
+    }).await.map_err(err)?
 }
 
 #[derive(Deserialize)]
 pub struct RunRequest { task: String, remote: String, path: String, query: String, token: String, cols: u16, rows: u16 }
 
 #[tauri::command]
-pub fn setup_open_docs(app: AppHandle, topic: String) -> Result<(), String> {
+pub async fn setup_open_docs(app: AppHandle, topic: String) -> Result<(), String> {
     let url = match topic.as_str() {
         "node" => "https://nodejs.org/en/download",
         "git" => "https://git-scm.com/downloads",
@@ -390,5 +416,5 @@ pub fn setup_open_docs(app: AppHandle, topic: String) -> Result<(), String> {
         "qmd" => "https://github.com/tobi/qmd",
         _ => return Err("Unknown documentation link.".into()),
     };
-    app.opener().open_url(url, None::<&str>).map_err(err)
+    tauri::async_runtime::spawn_blocking(move || app.opener().open_url(url, None::<&str>).map_err(err)).await.map_err(err)?
 }

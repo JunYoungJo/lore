@@ -74,63 +74,90 @@ pub async fn open_candidates(app: AppHandle, batch: Option<i64>) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn get_candidates(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    let queue = queue(&state)?;
-    queue.prune_written(worker::now()).map_err(error)?;
-    let settings = state.settings();
-    Ok(Snapshot {
-        waiting: queue.waiting_candidates().map_err(error)?,
-        applying: queue.open_batches().map_err(error)?,
-        failed: queue.failed_batches().map_err(error)?,
-        applied: queue.applied_batches(RESULTS_SHOWN).map_err(error)?,
-        auto_approve: settings.auto_approve,
-        auto_approve_days: settings.auto_approve_days,
-        auto_approve_since: settings.auto_approve_since,
-        now: worker::now(),
+pub async fn get_candidates(app: AppHandle) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let queue = queue(&state)?;
+        queue.prune_written(worker::now()).map_err(error)?;
+        let settings = state.settings();
+        Ok(Snapshot {
+            waiting: queue.waiting_candidates().map_err(error)?,
+            applying: queue.open_batches().map_err(error)?,
+            failed: queue.failed_batches().map_err(error)?,
+            applied: queue.applied_batches(RESULTS_SHOWN).map_err(error)?,
+            auto_approve: settings.auto_approve,
+            auto_approve_days: settings.auto_approve_days,
+            auto_approve_since: settings.auto_approve_since,
+            now: worker::now(),
+        })
     })
+    .await
+    .map_err(error)?
 }
 
 /// Change the sentence or the scope of a candidate that still waits.
 #[tauri::command]
-pub fn edit_candidate(app: AppHandle, state: State<'_, AppState>, id: i64, text: Option<String>, scope: Option<Scope>) -> Result<bool, String> {
-    let edited = queue(&state)?.edit_candidate(id, text.as_deref(), scope).map_err(error)?;
-    if edited {
-        changed(&app);
-    }
-    Ok(edited)
+pub async fn edit_candidate(app: AppHandle, id: i64, text: Option<String>, scope: Option<Scope>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let edited = queue(&app.state::<AppState>())?.edit_candidate(id, text.as_deref(), scope).map_err(error)?;
+        if edited {
+            changed(&app);
+        }
+        Ok(edited)
+    })
+    .await
+    .map_err(error)?
 }
 
 /// Approve candidates. The worker writes them into the notes, one project at a time.
 #[tauri::command]
-pub fn approve_candidates(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Result<usize, String> {
-    let batches = queue(&state)?.approve_candidates(&ids, false, worker::now()).map_err(error)?;
-    state.wake();
-    changed(&app);
-    Ok(batches.len())
+pub async fn approve_candidates(app: AppHandle, ids: Vec<i64>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let batches = queue(&state)?.approve_candidates(&ids, false, worker::now()).map_err(error)?;
+        state.wake();
+        changed(&app);
+        Ok(batches.len())
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
-pub fn discard_candidates(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Result<usize, String> {
-    let discarded = queue(&state)?.discard_candidates(&ids, worker::now()).map_err(error)?;
-    changed(&app);
-    Ok(discarded)
+pub async fn discard_candidates(app: AppHandle, ids: Vec<i64>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let discarded = queue(&app.state::<AppState>())?.discard_candidates(&ids, worker::now()).map_err(error)?;
+        changed(&app);
+        Ok(discarded)
+    })
+    .await
+    .map_err(error)?
 }
 
 /// Try a batch again that could not be written.
 #[tauri::command]
-pub fn retry_apply(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<bool, String> {
-    let retried = queue(&state)?.retry_batch(id, worker::now()).map_err(error)?;
-    state.wake();
-    changed(&app);
-    Ok(retried)
+pub async fn retry_apply(app: AppHandle, id: i64) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let retried = queue(&state)?.retry_batch(id, worker::now()).map_err(error)?;
+        state.wake();
+        changed(&app);
+        Ok(retried)
+    })
+    .await
+    .map_err(error)?
 }
 
 /// Give up a batch that could not be written: its candidates wait for the user again.
 #[tauri::command]
-pub fn release_apply(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<bool, String> {
-    let released = queue(&state)?.release_batch(id, worker::now()).map_err(error)?;
-    changed(&app);
-    Ok(released)
+pub async fn release_apply(app: AppHandle, id: i64) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let released = queue(&app.state::<AppState>())?.release_batch(id, worker::now()).map_err(error)?;
+        changed(&app);
+        Ok(released)
+    })
+    .await
+    .map_err(error)?
 }
 
 /// The batch the window was last opened for, once.
@@ -141,19 +168,28 @@ pub fn take_candidates_focus(state: State<'_, AppState>) -> Option<i64> {
 
 /// Forget the written batches now. Batches being written or that failed stay.
 #[tauri::command]
-pub fn clear_written(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
-    let cleared = queue(&state)?.clear_written().map_err(error)?;
-    changed(&app);
-    Ok(cleared)
+pub async fn clear_written(app: AppHandle) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cleared = queue(&app.state::<AppState>())?.clear_written().map_err(error)?;
+        changed(&app);
+        Ok(cleared)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
-pub fn set_auto_approve(app: AppHandle, state: State<'_, AppState>, enabled: bool, days: u64) -> Result<(), String> {
-    let mut edited = state.settings();
-    edited.set_auto_approve(enabled, days, worker::now());
-    edited.validate().map_err(error)?;
-    settings::save(&state.paths.settings(), &edited).map_err(error)?;
-    state.replace_settings(edited);
-    changed(&app);
-    Ok(())
+pub async fn set_auto_approve(app: AppHandle, enabled: bool, days: u64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut edited = state.settings();
+        edited.set_auto_approve(enabled, days, worker::now());
+        edited.validate().map_err(error)?;
+        settings::save(&state.paths.settings(), &edited).map_err(error)?;
+        state.replace_settings(edited);
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(error)?
 }

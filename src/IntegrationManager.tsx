@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ExternalLink, FolderOpen, Minus, RefreshCw, ShieldCheck, X } from "lucide-react";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { PreparedCommand, Provider, SetupClient, SetupCommand, SetupResource, SetupSnapshot, ToolChecks } from "@/ipc/contract";
 import { SetupTerminal } from "@/components/SetupTerminal";
@@ -381,11 +382,11 @@ export function IntegrationManager() {
   const [command, setCommand] = useState<SetupCommand | null>(null);
   const [prepared, setPrepared] = useState<PreparedCommand | null>(null);
 
-  const refresh = useCallback(async () => {
+  const refresh = useMemo(() => coalesce(async () => {
     const next = await api.getSetup();
     setData(next);
     return next;
-  }, []);
+  }), []);
   const recheck = useCallback(async () => {
     setChecks(await api.setupCheckTools().catch(() => null));
   }, []);

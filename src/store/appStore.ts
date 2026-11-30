@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
 import type { Backend, EditableSettings, Job, Settings, Snapshot } from "@/ipc/contract";
 
@@ -40,11 +41,22 @@ interface AppStore {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-let refreshing: Promise<void> | null = null;
-let loadingQueue: Promise<void> | null = null;
 let saving: Promise<boolean> = Promise.resolve(true);
 
 export const useAppStore = create<AppStore>((set, get) => {
+  const loadSnapshot = coalesce(() =>
+    api
+      .getSnapshot()
+      .then((snapshot) => set({ snapshot, error: null }))
+      .catch((error) => set({ error: message(error) })),
+  );
+  const loadQueue = coalesce(() =>
+    api
+      .getQueue()
+      .then((queue) => set({ queue }))
+      .catch((error) => set({ error: message(error) })),
+  );
+
   const attempt = async (action: () => Promise<unknown>) => {
     try {
       await action();
@@ -63,28 +75,10 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     refresh: () => {
       if (get().view === "queue") void get().loadQueue();
-      if (refreshing) return refreshing;
-      refreshing = api
-        .getSnapshot()
-        .then((snapshot) => set({ snapshot, error: null }))
-        .catch((error) => set({ error: message(error) }))
-        .finally(() => {
-          refreshing = null;
-        });
-      return refreshing;
+      return loadSnapshot();
     },
 
-    loadQueue: () => {
-      if (loadingQueue) return loadingQueue;
-      loadingQueue = api
-        .getQueue()
-        .then((queue) => set({ queue }))
-        .catch((error) => set({ error: message(error) }))
-        .finally(() => {
-          loadingQueue = null;
-        });
-      return loadingQueue;
-    },
+    loadQueue,
 
     showQueue: (focus) => {
       set({ view: "queue", queueFocus: focus, queue: null, error: null });
