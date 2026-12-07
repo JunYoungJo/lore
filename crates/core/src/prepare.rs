@@ -20,7 +20,7 @@ use crate::transcript::{Origin, Turn};
 
 /// A quotation shorter than this must be the whole turn. A few characters lifted out of a long
 /// turn are in it, but they show nothing of what was said.
-const QUOTE_MIN: usize = 10;
+pub(crate) const QUOTE_MIN: usize = 10;
 
 /// The words a quotation takes from a turn, as they are kept. Line ends are compared as written
 /// on any system, since a turn pasted on Windows carries its own.

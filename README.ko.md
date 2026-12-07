@@ -127,12 +127,12 @@ pnpm tauri build                # 현재 운영체제의 앱 패키지 빌드
 1. 처음 실행하면 설정 안내가 열립니다. 기존 설치에서는 **Settings → Advanced → Run setup guide again**으로 엽니다.
 2. 기억이 쓰이는 예시를 살펴보고 사용할 AI 도구를 선택합니다. 앱이 이 PC의 도구·로그인을 확인하며, 부족한 설치·로그인 작업에만 터미널을 엽니다.
 3. 기존 기억 폴더를 선택하거나, 빈 폴더에 새 Git 저장소를 만들거나, 기억 remote를 clone합니다. 기본 위치는 기존과 같은 `~/Documents/lore-memory`입니다.
-4. **What will change?**에서 변경 범위를 확인하고 **Connect & prepare memory**를 누릅니다. 로컬 색인과 qmd MCP·짧은 메모리 지침·검색 스킬·세션 훅을 준비하며 기존 사용자 지침은 보존합니다.
+4. **What will change?**에서 변경 범위를 확인하고 **Connect & prepare memory**를 누릅니다. 로컬 색인과 qmd MCP·짧은 메모리 지침·메모리 스킬·세션 훅을 준비하며 기존 사용자 지침은 보존합니다.
 5. AI 도구를 다시 시작하고, Codex의 `/hooks`에서 Lore 훅을 신뢰로 표시합니다. `/mcp`에서 `qmd` 연결을 확인합니다. 앱이 신뢰 승인을 대신하지는 않습니다.
 6. 새 색인은 한국어를 지원하는 Qwen3-Embedding-0.6B를 쓰고 기존 모델은 유지합니다. **Manage Lore → Search index**에서 embeddinggemma-300M으로 바꾸거나 되돌릴 수 있고, 바꾸면 그 PC의 색인을 다시 만듭니다. 준비가 끝나면 바로 사용을 시작할 수 있습니다.
 7. 일반 Git 프로젝트 세션에서 결정을 하나 내리고 세션을 끝낸 뒤, Lore가 보여 주는 후보를 승인하고 새 세션에서 찾아보십시오. 외부 세션의 실험은 설정 완료를 막지 않습니다. 앱은 연결 준비와 실제 기록·검색 확인을 구분합니다.
 
-**Set up later**로 진행 위치를 저장하고 나중에 이어갈 수 있습니다. **Settings → Connections → Manage connections**로 별도의 **Manage Lore** 창을 엽니다. 클라이언트별 MCP·지침·검색 스킬·훅 상태를 확인하고, 기억 폴더·색인·필요한 도구는 각각의 페이지에서 관리합니다. 보존 범위·플랫폼별 설치 제한은 [설정 안내](docs/setup.md)에 있습니다. 수동으로 확인하려면 `lore-cli doctor`, 앱을 종료한 상태에서 색인하려면 `lore-cli index`를 사용합니다.
+**Set up later**로 진행 위치를 저장하고 나중에 이어갈 수 있습니다. **Settings → Connections → Manage connections**로 별도의 **Manage Lore** 창을 엽니다. 클라이언트별 MCP·지침·메모리 스킬·훅 상태를 확인하고, 기억 폴더·색인·필요한 도구는 각각의 페이지에서 관리합니다. 보존 범위·플랫폼별 설치 제한은 [설정 안내](docs/setup.md)에 있습니다. 수동으로 확인하려면 `lore-cli doctor`, 앱을 종료한 상태에서 색인하려면 `lore-cli index`를 사용합니다.
 
 **Settings → Recording**의 모델·effort 선택지는 로그인한 CLI가 제공하는 목록을 따릅니다. 목록을 읽지 못하면 모델 이름을 직접 입력할 수 있습니다. 설정은 바꾸면 적용되고, 글자 칸은 포커스를 옮기거나 Enter를 누르면 저장합니다. **General → Appearance**에서 System·Light·Dark를 고릅니다. 기록 모델은 기억을 작성하고, qmd는 색인과 검색을 맡습니다. 검색용 임베딩 모델은 **Manage Lore → Search index**에서 별도로 관리합니다.
 

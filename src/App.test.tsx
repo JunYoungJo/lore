@@ -88,8 +88,8 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       { provider: "codex", state: "missing", config: "C:/u/.codex/hooks.json", command: `${CLI} hook codex`, found: null, error: null },
     ],
     connections: [
-      { provider: "claude", state: "connected" },
-      { provider: "codex", state: "missing" },
+      { provider: "claude", state: "connected", heldBack: [] },
+      { provider: "codex", state: "missing", heldBack: [] },
     ],
     review: 4,
     reviewing: false,
@@ -183,6 +183,33 @@ describe("status view", () => {
     expect(api.openReview).toHaveBeenCalledTimes(1);
     await userEvent.click(within(attention).getByRole("button", { name: "View" }));
     expect(await screen.findByRole("region", { name: "Failed" })).toBeInTheDocument();
+  });
+
+  it("says which edited files an update of Lore left as they were, and opens the connections to deal with them", async () => {
+    const skill = "~/.claude/skills/lore-memory/SKILL.md";
+    api.getSnapshot.mockResolvedValue(calm({ connections: [{ provider: "claude", state: "partial", heldBack: [skill] }, { provider: "codex", state: "connected", heldBack: [] }] }));
+    render(<App />);
+    const attention = await screen.findByRole("region", { name: "Needs attention" });
+    expect(attention).toHaveTextContent("Update not applied to a file you edited");
+    expect(attention).toHaveTextContent(`Lore was updated, but you edited ${skill}, so it was left as is.`);
+    await userEvent.click(within(attention).getByRole("button", { name: "Open" }));
+    expect(api.openIntegrations).toHaveBeenCalledWith();
+  });
+
+  it("names every edited file an update left, across tools", async () => {
+    const files = ["~/.claude/CLAUDE.md", "~/.agents/skills/lore-memory/SKILL.md"];
+    api.getSnapshot.mockResolvedValue(calm({ connections: [{ provider: "claude", state: "partial", heldBack: [files[0]] }, { provider: "codex", state: "partial", heldBack: [files[1]] }] }));
+    render(<App />);
+    const attention = await screen.findByRole("region", { name: "Needs attention" });
+    expect(attention).toHaveTextContent("Update not applied to files you edited");
+    expect(attention).toHaveTextContent(`you edited ${files[0]} and ${files[1]}, so they were left as is.`);
+  });
+
+  it("says nothing about an update when no edited file was left behind", async () => {
+    api.getSnapshot.mockResolvedValue(calm());
+    render(<App />);
+    await screen.findByText("Lore");
+    expect(screen.queryByText(/Update not applied/)).not.toBeInTheDocument();
   });
 
   it("puts the waiting candidates first among what needs attention and opens their window", async () => {
@@ -962,7 +989,7 @@ describe("settings view", () => {
   });
 
   it("shows each connection and opens the integrations window to repair it or change the folder", async () => {
-    await openSettings(snapshot({ connections: [{ provider: "claude", state: "connected" }, { provider: "codex", state: "partial" }] }));
+    await openSettings(snapshot({ connections: [{ provider: "claude", state: "connected", heldBack: [] }, { provider: "codex", state: "partial", heldBack: [] }] }));
     expect(screen.getByLabelText("Claude Code connection")).toHaveTextContent("Connected");
     expect(screen.getByLabelText("Codex connection")).toHaveTextContent("Needs repair");
     await userEvent.click(screen.getByRole("button", { name: "Manage connections" }));

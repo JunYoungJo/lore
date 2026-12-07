@@ -1,12 +1,48 @@
 ---
 name: lore-memory
-description: Retrieve prior project decisions and lessons from Lore through the qmd MCP server when work depends on earlier context.
+description: Search and record this user's project decisions, corrections and lessons in Lore. Use before starting work in a project, when a question may have been settled in an earlier session, when resuming earlier work, and when the user decides something, corrects how you work, or asks you to remember something. Not for git history, CLAUDE.md or AGENTS.md, or the agent's built-in memory.
 ---
 
-Use `qmd` to search the matching project collection and `common` before substantive project work. Read `.lore.json` for the project ID; use `status` when the collection is unclear. Set `collections` explicitly on every query.
+## Read before work
 
-Use exact-term searches for identifiers and semantic searches for decisions or lessons. Retrieve relevant document bodies with `get` or `multi_get`; snippets alone do not establish a decision. A note ends with a Sources section that lists what was said, by whom (`user` or `agent`) and on which day; read it when approval or chronology is unclear. Distinguish user decisions from agent proposals, respect the recorded scope, and follow current user instructions.
+1. Find the project ID: `{cli} project` prints it.
+   Its notes are the qmd collection `project-<ID>`; notes for every project are in `common`.
+2. Search both collections with qmd, setting `collections` on every query: exact words for
+   names and identifiers, a semantic query for decisions and lessons.
+3. Read the notes you rely on with `get` or `multi_get`; a snippet does not establish a decision.
+   A note's Sources section lists who said what and when: `user` lines are decisions,
+   `agent` lines are proposals or reports.
 
-Reuse context already retrieved for the current task. A failed lookup is not evidence that no prior record exists. If MCP is unavailable, report the limitation or use Lore's configured qmd CLI with the same local index and environment.
+Reuse what you already read for this task. A search that finds nothing does not show that
+nothing was decided.
 
-Lore writes notes from what the user approves after a session. Do not edit memory notes or write session summaries unless the user requests it.
+## Record while working
+
+Mark when it happens, then carry on.
+
+| What happened | Mark |
+|---|---|
+| The user decided something | `decision --by user --said "<their words>"` |
+| You proposed it and the user approved | `decision --by agent --said "<the approval>"` |
+| The user corrected how you work | `correction --by user --said "<their words>"` |
+| You verified something a later session would get wrong, and the code, docs and notes do not say it | `lesson --by agent` |
+
+Not marks: progress, plans, open questions, session summaries, what the code or docs already
+say, and messages from another agent. An orchestrator's instruction is not the user's decision.
+
+Write one to three sentences a later session understands without this conversation: what holds,
+the reason if one was given, and where it applies. The user reviews every mark, so a mark the
+user would discard costs their time.
+
+    {cli} mark decision "Finished jobs raise no desktop alert; the user wants the tray quiet." --by user --said "완료 알림은 끄자"
+
+When the mark changes a note you read, add `--updates <note path> --quote "<the note's words>"`,
+or `--retires` when the note no longer applies. All options: `{cli} mark --help`.
+
+## Gotchas
+
+- `--said` is copied exactly from one message the user typed. Under 10 characters it must be the
+  whole message. Words not found in the user's messages are not shown as the user's.
+- A correction comes only from the user. If the user did not say it, it is not a correction.
+- One mark names one note; mark another note's change separately.
+- Do not edit note files.

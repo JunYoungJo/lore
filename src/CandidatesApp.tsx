@@ -273,6 +273,7 @@ interface DetailProps {
 function Detail({ candidate, snapshot, now, state, position, count, editing, onStartEdit, onFinishEdit, onScope, onDecide, onMove }: DetailProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const fromAgent = candidate.evidence.every((quote) => quote.speaker === "agent");
+  const quotes = candidate.evidence.filter((quote) => !(quote.speaker === "agent" && quote.quote.trim() === candidate.text.trim()));
   const wait = autoApproval(candidate, snapshot);
 
   useEffect(() => {
@@ -300,7 +301,7 @@ function Detail({ candidate, snapshot, now, state, position, count, editing, onS
           <div className="cand-sec-head">
             Evidence <span className="cand-sec-sub">what was said in the session</span>
           </div>
-          {candidate.evidence.map((quote, index) => (
+          {quotes.map((quote, index) => (
             <blockquote key={`${quote.ref}-${index}`} className="cand-quote">
               <div className="cand-quote-who">
                 {quote.speaker === "user" ? "You" : "Agent"}
@@ -309,7 +310,7 @@ function Detail({ candidate, snapshot, now, state, position, count, editing, onS
               {quote.quote}
             </blockquote>
           ))}
-          {fromAgent && <p className="cand-help">These are the agent’s words, not yours. The note says it is the agent’s finding.</p>}
+          {fromAgent && <p className="cand-help">The agent found this; nothing you said is attached. The note says it is the agent’s finding.</p>}
         </section>
 
         <section className="cand-sec">
@@ -542,15 +543,10 @@ export function CandidatesApp() {
   const [confirmingClear, setConfirmingClear] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
   const [decisions, setDecisions] = useState<ReadonlyMap<number, Decision>>(new Map());
-  // A candidate that arrives while the window is open has not been read yet, so approving the
-  // undecided ones leaves it out until the user has looked at it.
-  const [unseen, setUnseen] = useState<ReadonlySet<number>>(new Set());
   const [editing, setEditing] = useState(false);
   // Enter and the blur that follows when the field goes away both finish the edit; only the first one counts.
   const editingNow = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  // The candidates the window has listed so far. Null until the first load.
-  const known = useRef<Set<number> | null>(null);
   // The order of the list as last loaded, so a candidate that leaves it is followed by the one after it.
   const order = useRef<number[]>([]);
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -576,10 +572,6 @@ export function CandidatesApp() {
         }
         return ids[0] ?? null;
       });
-      const seen = known.current;
-      const arrived = seen ? ids.filter((id) => !seen.has(id)) : [];
-      known.current = present;
-      setUnseen((current) => new Set([...current, ...arrived].filter((id) => present.has(id))));
     } catch (failure) {
       setError(String(failure));
     }
@@ -602,10 +594,6 @@ export function CandidatesApp() {
     const unlisten = api.onCandidatesFocus(() => void focus());
     return () => void unlisten.then((stop) => stop());
   }, []);
-
-  useEffect(() => {
-    if (viewing !== null && unseen.has(viewing)) setUnseen((current) => new Set([...current].filter((id) => id !== viewing)));
-  }, [viewing, unseen]);
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => keys.current(event);
@@ -633,7 +621,7 @@ export function CandidatesApp() {
   const tally = { approve: 0, discard: 0, later: 0, open: 0 };
   waiting.forEach((candidate) => tally[stateOf(candidate.id)]++);
   const decided = tally.approve + tally.discard + tally.later;
-  const undecided = waiting.filter((candidate) => !decisions.has(candidate.id) && !unseen.has(candidate.id));
+  const undecided = waiting.filter((candidate) => !decisions.has(candidate.id));
 
   const edit = (on: boolean) => {
     editingNow.current = on;

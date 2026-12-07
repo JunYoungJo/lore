@@ -114,14 +114,14 @@ function ClientPage({ data, client, status, checks, busy, run, prepare, notify }
       ? `${name} can search your memory, and Lore records its sessions when they end.`
       : status.tone === "off"
         ? `Connect ${name} so it can search your memory and Lore records its sessions when they end.`
-        : `Lore gives ${name} a search connection, a short memory guideline, a search skill and session hooks. Some of them need repair.`;
+        : `Lore gives ${name} a search connection, a short memory guideline, a memory skill and session hooks. Some of them need repair.`;
   const hookTone: Tone = client.hooks.state === "connected" ? "ok" : client.hooks.state === "missing" && !client.hooks.error ? "off" : "warn";
   const hookSub = client.hooks.error
     ? client.hooks.error
     : client.hooks.state === "other_path" && client.hooks.found
       ? <>They run <code>{program(client.hooks.found)}</code>, another copy of Lore. This copy runs from <code>{folderOf(data.diagnostics.hookCli)}</code>. Repair points the hooks here.</>
       : <><code>{client.hooks.config}</code> · SessionEnd, PreCompact, UserPromptSubmit</>;
-  const hookState = client.hooks.error ? "Can’t read" : client.hooks.state === "connected" ? "Ready" : client.hooks.state === "other_path" ? "Another copy" : "Will add";
+  const hookState = client.hooks.error ? "Can’t read" : client.hooks.state === "connected" ? "Ready" : client.hooks.state === "other_path" ? "Another copy" : client.hooks.state === "incomplete" ? "Will update" : "Will add";
   const auth = checks?.auth[client.provider];
   const connect = () => run("connect", async () => {
     await api.setupConnect(client.provider, plan!.token);

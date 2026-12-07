@@ -16,33 +16,30 @@ use lore_core::settings::{self, Paths};
 use lore_core::transcript::Provider;
 use lore_core::worker::{self, Discarded, Outcome, Reporter, Work, WorkerLock};
 
-const USAGE: &str = "Usage: lore-cli <command>
-  hook <claude|codex>              Handle hook input (JSON on stdin): queue a session that ended or is
-                                  about to be compacted, or tell a session how to mark
-  mark <decision|correction|lesson> <sentences> --by <user|agent> [--said <the user's words>]... [--common]
-       [--updates <note> | --retires <note>] [--quote <the note's words>]... [--replaces <id>]
-                                  Mark something to remember, from inside a session. Prints one line
-                                  with the mark's id, which Lore reads from the session file; writes nothing
-  mark cancel <id>                Withdraw a mark of the same session
-  enqueue <claude|codex> <file>     Queue a transcript file
-  scan                            Find sessions missed by hooks and queue them
-  work [--once]                   Process queued sessions and approved candidates (tray app must be closed)
+const USAGE: &str = "lore-cli - Lore's command line: marks from coding sessions, and the app's queue, notes and setup
+
+Usage: lore-cli <command>
+
+In a coding session (agents):
+  mark <decision|correction|lesson> \"<sentences>\" --by <user|agent> [options]
+                                  Mark what the user decided or corrected, or a lesson you verified,
+                                  for the user to review. Details and examples: lore-cli mark --help
+  mark cancel <id>                Withdraw a mark made earlier in this session
+  project                         Print this repository's memory project ID; its notes are the qmd
+                                  collection project-<ID>, and notes for every project are in common
+
+Review and notes:
   candidates                      List the candidates waiting for review
   candidates approve <id>...|all  Approve candidates; work then writes them into the notes
   candidates discard <id>...      Discard candidates
+  work [--once]                   Process queued sessions and approved candidates (tray app must be closed)
   status                          Show queue counts and failed jobs
-  sync <status|now|compare|resolve|dismiss>
-                                  Check upstream, compare, preview, and apply memory changes
-  doctor                          Diagnose this PC's paths, CLIs, and qmd setup (read-only)
-  index                           Register memory collections and refresh this PC's qmd index
-  project                         Show the current Git repository's memory project ID
   retry <job-id>                  Requeue a failed or skipped job
   discard <job-id>                Skip a failed segment, or stop an unreadable session
-  hooks                           Show Claude / Codex hook connection status
-  connect <claude|codex>          Add this CLI to hook settings (backs up the previous file)
-  disconnect <claude|codex>       Remove only Lore hooks (backs up the previous file)
-  integrations disconnect <claude|codex>
-                                  Remove unchanged Lore-owned MCP, rules, skill, and hooks
+  enqueue <claude|codex> <file>   Queue a transcript file
+  scan                            Find sessions missed by hooks and queue them
+  sync <status|now|compare|resolve|dismiss>
+                                  Check upstream, compare, preview, and apply memory changes
   cleanup [<folder>] [--absorb <folder>]... [--dry-run | --undo]
                                   Merge repeated notes and remove outdated ones in a project folder
                                   or in common, with the recording model. Without a folder, lists them
@@ -50,8 +47,19 @@ const USAGE: &str = "Usage: lore-cli <command>
                                   --absorb merges another project folder into it. Applied and committed
                                   at once unless --dry-run; tray app must be closed to apply.
                                   --undo reverts the folder's last cleanup with one commit
-  --help, -h                     Show this help
-  --version, -V                  Show the CLI version";
+  index                           Register memory collections and refresh this PC's qmd index
+
+Setup and diagnosis:
+  hook <claude|codex>             Handle hook input (JSON on stdin): queue a session that ended or is
+                                  about to be compacted, or tell a session that memory is on
+  hooks                           Show Claude / Codex hook connection status
+  connect <claude|codex>          Add this CLI to hook settings (backs up the previous file)
+  disconnect <claude|codex>       Remove only Lore hooks (backs up the previous file)
+  integrations disconnect <claude|codex>
+                                  Remove unchanged Lore-owned MCP, rules, skill, and hooks
+  doctor                          Diagnose this PC's paths, CLIs, and qmd setup (read-only)
+  --help, -h                      Show this help
+  --version, -V                   Show the CLI version";
 
 struct PrintReporter;
 
@@ -184,6 +192,7 @@ fn run(args: &[String]) -> Result<()> {
                 Hook::Ignored => {}
             }
         }
+        "mark" if mark::asks_help(&args[1..]) => println!("{}", mark::help()),
         "mark" => println!("{}", mark::line(&mark::from_args(&args[1..], mark::new_id())?)),
         "enqueue" => {
             let provider = provider(args.get(1))?;
@@ -338,7 +347,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error}");
-            ExitCode::FAILURE
+            // A refused mark is the session's to fix and resend; 1 is left for everything else.
+            if args.first().map(String::as_str) == Some("mark") { ExitCode::from(2) } else { ExitCode::FAILURE }
         }
     }
 }

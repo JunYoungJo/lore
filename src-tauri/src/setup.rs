@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use lore_core::{diagnostics, hooks, platform, qmd::{self, Qmd}, queue::Queue, run, settings, setup, transcript::Provider, worker};
+use lore_core::{diagnostics, hooks::{self, HookState}, platform, qmd::{self, Qmd}, queue::Queue, run, settings, setup, transcript::Provider, worker};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_dialog::DialogExt;
 
@@ -35,6 +36,42 @@ pub async fn open_setup(app: AppHandle) -> Result<(), String> {
     show_window(&app)
 }
 
+/// After an update, a client connected to this copy gets at startup what this version writes, so
+/// the guidance, the skill and the allow rules match the lore-cli its hooks run. A client hooked to
+/// another copy of Lore, or not connected, is left alone.
+pub fn refresh_connections(app: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let Some(_busy) = state.begin_setup() else { return };
+        let (cli, settings) = (commands::cli_path(), state.settings());
+        let mut updated = Vec::new();
+        for provider in [Provider::Claude, Provider::Codex] {
+            let config = hooks::config_path(provider);
+            let hooked = hooks::status_at(&config, provider, &cli);
+            if hooked.error.is_some() || !matches!(hooked.state, HookState::Connected | HookState::Incomplete) { continue; }
+            let mut touched = false;
+            if hooked.state == HookState::Incomplete {
+                match hooks::register_at(&config, provider, &cli, worker::now()) {
+                    Ok(_) => touched = true,
+                    Err(error) => eprintln!("Could not complete the {} hooks: {error}", provider.as_str()),
+                }
+            }
+            match setup::refresh(&platform::home(), &state.paths, provider, &settings, &cli) {
+                Ok(files) => touched |= !files.is_empty(),
+                Err(error) => eprintln!("Could not update Lore's {} files: {error}", provider.as_str()),
+            }
+            if touched { updated.push(provider); }
+        }
+        if updated.is_empty() { return; }
+        let names: Vec<&str> = updated.iter().map(|provider| if *provider == Provider::Claude { "Claude Code" } else { "Codex" }).collect();
+        let title = format!("Lore updated its instructions for {}", names.join(" and "));
+        if let Err(error) = app.notification().builder().title(&title).body("Sessions started from now use them.").show() {
+            eprintln!("Could not show a notification: {error}");
+        }
+        changed(&app);
+    });
+}
+
 #[tauri::command]
 pub async fn setup_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -61,7 +98,7 @@ fn setup_snapshot(state: &AppState) -> Result<Value, String> {
     let settings = state.settings();
     let cli = commands::cli_path();
     let clients: Vec<_> = [Provider::Codex, Provider::Claude].into_iter().map(|provider| {
-        let (plan, error) = match setup::plan(&platform::home(), &state.paths, provider, &settings) {
+        let (plan, error) = match setup::plan(&platform::home(), &state.paths, provider, &settings, &cli) {
             Ok(plan) => (Some(plan), None), Err(e) => (None, Some(e.to_string())),
         };
         Client { provider, plan, error, hooks: hooks::status_at(&hooks::config_path(provider), provider, &cli) }
@@ -106,9 +143,10 @@ fn save_progress(state: &AppState, mut progress: setup::Progress) -> Result<(), 
         if progress.providers.is_empty() || settings.paused || !diagnostics::command_available(&settings.commands.qmd) || !settings.knowledge_root().is_dir() || !settings.qmd_config_dir().join(format!("{}.yml", settings.qmd_index)).is_file() {
             return Err("Finish the required tools, memory folder, connections, and index steps first.".into());
         }
+        let cli = commands::cli_path();
         for provider in &progress.providers {
-            let plan = setup::plan(&platform::home(), &state.paths, *provider, &settings).map_err(err)?;
-            let hooks = hooks::status_at(&hooks::config_path(*provider), *provider, &commands::cli_path());
+            let plan = setup::plan(&platform::home(), &state.paths, *provider, &settings, &cli).map_err(err)?;
+            let hooks = hooks::status_at(&hooks::config_path(*provider), *provider, &cli);
             if hooks.state != hooks::HookState::Connected || plan.resources.iter().any(|r| !matches!(r.state.as_str(), "ready" | "preserved")) { return Err("Recheck the selected AI connections before finishing.".into()); }
         }
     }
@@ -250,7 +288,7 @@ pub async fn setup_connect(app: AppHandle, provider: String, token: String) -> R
         let cli = commands::cli_path();
         if !platform::is_executable(&cli) { return Err("The bundled Lore CLI is missing. Repair the app installation first.".into()); }
         let state = app.state::<AppState>();
-        setup::connect(&platform::home(), &state.paths, provider, &state.settings(), &token).map_err(err)?;
+        setup::connect(&platform::home(), &state.paths, provider, &state.settings(), &cli, &token).map_err(err)?;
         hooks::register_at(&hooks::config_path(provider), provider, &cli, worker::now()).map_err(err)?;
         changed(&app);
         Ok(())

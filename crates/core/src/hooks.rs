@@ -14,6 +14,8 @@ pub const HOOK_TIMEOUT_SECS: u64 = 10;
 pub enum HookState {
     Connected,
     OtherPath,
+    /// This copy is hooked, but an event or an allow rule that this version adds is not there yet.
+    Incomplete,
     Missing,
 }
 
@@ -54,20 +56,22 @@ fn is_ours(command: &str, provider: Provider) -> bool {
     command.to_ascii_lowercase().contains("lore-cli") && command.trim_end().ends_with(&format!("hook {}", provider.as_str()))
 }
 
-/// The prompt hook tells every session to run `lore-cli mark`. Without a rule that allows it,
-/// Claude Code asks the user each time, or in auto mode leaves it to a classifier that may refuse.
+/// The guidance tells every session to run `lore-cli mark`, and `lore-cli project` to find its
+/// notes. Without a rule that allows them, Claude Code asks the user each time, or in auto mode
+/// leaves it to a classifier that may refuse.
 pub fn claude_rules(cli: &Path) -> Vec<String> {
-    let mark = format!("{} mark", crate::mark::shell_command(&cli.to_string_lossy()));
-    let mut rules = vec![format!("Bash({mark} *)")];
-    if cfg!(windows) {
-        rules.push(format!("PowerShell({mark} *)"));
+    let cli = crate::mark::shell_command(&cli.to_string_lossy());
+    let mut rules = Vec::new();
+    for tool in ["Bash", "PowerShell"].into_iter().take(if cfg!(windows) { 2 } else { 1 }) {
+        rules.push(format!("{tool}({cli} mark *)"));
+        rules.push(format!("{tool}({cli} project)"));
     }
     rules
 }
 
 fn is_our_rule(rule: &str) -> bool {
     let lower = rule.to_ascii_lowercase();
-    (rule.starts_with("Bash(") || rule.starts_with("PowerShell(")) && lower.contains("lore-cli") && lower.contains(" mark ")
+    (rule.starts_with("Bash(") || rule.starts_with("PowerShell(")) && lower.contains("lore-cli") && (lower.contains(" mark ") || lower.ends_with(" project)"))
 }
 
 /// Codex reads every `.rules` file in the `rules` folder next to its config, so Lore keeps its rule in a file of its own.
@@ -79,7 +83,8 @@ pub fn codex_rules(cli: &Path) -> String {
     let program = serde_json::to_string(&cli.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     format!(
         "# Written by Lore when it connects to Codex, and removed when it disconnects.\n\
-         prefix_rule(\n    pattern = [{program}, \"mark\"],\n    decision = \"allow\",\n    justification = \"lore-cli mark only prints one line, which Lore reads from the session later.\",\n)\n"
+         prefix_rule(\n    pattern = [{program}, \"mark\"],\n    decision = \"allow\",\n    justification = \"lore-cli mark only prints one line, which Lore reads from the session later.\",\n)\n\
+         prefix_rule(\n    pattern = [{program}, \"project\"],\n    decision = \"allow\",\n    justification = \"lore-cli project only prints the repository's memory project ID.\",\n)\n"
     )
 }
 
@@ -162,11 +167,13 @@ fn event_commands(root: &Value, event: &str) -> Vec<String> {
 
 pub fn inspect(text: Option<&str>, provider: Provider, wanted: &str) -> Result<(HookState, Option<String>)> {
     let root = parse(text)?;
-    let mut all_connected = true;
+    let (mut all_connected, mut any_connected) = (true, false);
     let mut other = None;
     for event in EVENTS {
         let commands = event_commands(&root, event);
-        if !commands.iter().any(|command| command == wanted) {
+        if commands.iter().any(|command| command == wanted) {
+            any_connected = true;
+        } else {
             all_connected = false;
         }
         if other.is_none() {
@@ -176,6 +183,7 @@ pub fn inspect(text: Option<&str>, provider: Provider, wanted: &str) -> Result<(
     Ok(match (all_connected, other) {
         (true, _) => (HookState::Connected, Some(wanted.to_string())),
         (false, Some(found)) => (HookState::OtherPath, Some(found)),
+        (false, None) if any_connected => (HookState::Incomplete, Some(wanted.to_string())),
         (false, None) => (HookState::Missing, None),
     })
 }
@@ -282,8 +290,8 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Whether a session may run `lore-cli mark` without being asked. A connection without it counts
-/// as missing, so connecting again after an update adds it.
+/// Whether a session may run what the guidance tells it to without being asked. A connection
+/// without it is incomplete, so connecting again after an update adds it.
 fn mark_allowed(config: &Path, text: Option<&str>, provider: Provider, cli: &Path) -> Result<bool> {
     match provider {
         Provider::Claude => rules_present(text, &claude_rules(cli)),
@@ -297,7 +305,7 @@ pub fn status_at(config: &Path, provider: Provider, cli: &Path) -> HookStatus {
     let checked = read_optional(config).and_then(|text| {
         let (state, found) = inspect(text.as_deref(), provider, &wanted)?;
         if state == HookState::Connected && !mark_allowed(config, text.as_deref(), provider, cli)? {
-            return Ok((HookState::Missing, None));
+            return Ok((HookState::Incomplete, found));
         }
         Ok((state, found))
     });
@@ -307,19 +315,27 @@ pub fn status_at(config: &Path, provider: Provider, cli: &Path) -> HookStatus {
     }
 }
 
+/// Returns the backup of the settings it changed. Settings that already hold everything are left
+/// as they are, without a backup.
 pub fn register_at(config: &Path, provider: Provider, cli: &Path, now: i64) -> Result<Option<PathBuf>> {
     let original = read_optional(config)?;
     let mut updated = add_hooks(original.as_deref(), provider, &command(cli, provider))?;
     if provider == Provider::Claude {
         updated = add_rules(Some(&updated), &claude_rules(cli))?;
     }
+    let unchanged = original.as_deref().is_some_and(|text| parse(Some(text)).ok() == parse(Some(&updated)).ok());
     let backup = match &original {
-        Some(text) => Some(write_backup(config, text, now)?),
-        None => None,
+        Some(text) if !unchanged => Some(write_backup(config, text, now)?),
+        _ => None,
     };
-    atomic_write(config, updated.as_bytes())?;
+    if !unchanged {
+        atomic_write(config, updated.as_bytes())?;
+    }
     if provider == Provider::Codex {
-        atomic_write(&codex_rules_path(config), codex_rules(cli).as_bytes())?;
+        let rules = codex_rules(cli);
+        if read_optional(&codex_rules_path(config))?.as_deref() != Some(rules.as_str()) {
+            atomic_write(&codex_rules_path(config), rules.as_bytes())?;
+        }
     }
     Ok(backup)
 }
@@ -388,7 +404,7 @@ mod tests {
     fn a_connection_made_before_an_event_was_added_is_completed_by_reconnecting() {
         let entry = format!(r#"[{{"hooks": [{{"type": "command", "command": "{}", "timeout": 10}}]}}]"#, wanted(Provider::Codex));
         let old = format!(r#"{{"hooks": {{"SessionEnd": {entry}, "PreCompact": {entry}}}}}"#);
-        assert_eq!(inspect(Some(&old), Provider::Codex, &wanted(Provider::Codex)).unwrap().0, HookState::Missing);
+        assert_eq!(inspect(Some(&old), Provider::Codex, &wanted(Provider::Codex)).unwrap().0, HookState::Incomplete);
         let updated = add_hooks(Some(&old), Provider::Codex, &wanted(Provider::Codex)).unwrap();
         let value: Value = serde_json::from_str(&updated).unwrap();
         for event in EVENTS {
@@ -410,7 +426,7 @@ mod tests {
     #[test]
     fn state_is_connected_only_when_every_event_has_the_command() {
         let only_end = format!(r#"{{"hooks": {{"SessionEnd": [{{"hooks": [{{"type": "command", "command": "{}"}}]}}]}}}}"#, wanted(Provider::Claude));
-        assert_eq!(inspect(Some(&only_end), Provider::Claude, &wanted(Provider::Claude)).unwrap().0, HookState::Missing);
+        assert_eq!(inspect(Some(&only_end), Provider::Claude, &wanted(Provider::Claude)).unwrap().0, HookState::Incomplete);
         assert_eq!(inspect(Some(&only_end), Provider::Codex, &wanted(Provider::Codex)).unwrap().0, HookState::Missing);
         let both = add_hooks(Some(&only_end), Provider::Claude, &wanted(Provider::Claude)).unwrap();
         assert_eq!(inspect(Some(&both), Provider::Claude, &wanted(Provider::Claude)).unwrap().0, HookState::Connected);
@@ -506,9 +522,12 @@ mod tests {
         expected.extend(claude_rules(Path::new(CLI)));
         assert_eq!(allow(&connected), expected);
         assert!(allow(&connected).contains(&"Bash(C:/Apps/lore/lore-cli.exe mark *)".to_string()));
+        assert!(allow(&connected).contains(&"Bash(C:/Apps/lore/lore-cli.exe project)".to_string()));
+        assert_eq!(cfg!(windows), allow(&connected).contains(&"PowerShell(C:/Apps/lore/lore-cli.exe project)".to_string()));
         assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Connected);
-        register_at(&config, Provider::Claude, Path::new(CLI), 2).unwrap();
+        assert_eq!(register_at(&config, Provider::Claude, Path::new(CLI), 2).unwrap(), None);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), connected);
+        assert!(!dir.path().join("settings.json.lore-backup-2").exists());
 
         assert_eq!(unregister_at(&config, Provider::Claude, 3).unwrap(), EVENTS.len() + claude_rules(Path::new(CLI)).len());
         let disconnected: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
@@ -529,18 +548,47 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_without_the_mark_rule_counts_as_missing_and_connecting_again_adds_it() {
+    fn a_connection_without_the_mark_rule_is_incomplete_and_connecting_again_adds_it() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("settings.json");
         std::fs::write(&config, add_hooks(None, Provider::Claude, &wanted(Provider::Claude)).unwrap()).unwrap();
-        assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Missing);
+        assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Incomplete);
         register_at(&config, Provider::Claude, Path::new(CLI), 1).unwrap();
         assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Connected);
     }
 
+    // A connection made before the guidance named `lore-cli project` allows only `mark`.
+    #[test]
+    fn a_connection_without_the_project_rule_is_incomplete_and_connecting_again_adds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("settings.json");
+        let marks_only: Vec<String> = claude_rules(Path::new(CLI)).into_iter().filter(|rule| rule.ends_with(" mark *)")).collect();
+        std::fs::write(&config, add_rules(Some(&add_hooks(None, Provider::Claude, &wanted(Provider::Claude)).unwrap()), &marks_only).unwrap()).unwrap();
+        assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Incomplete);
+        register_at(&config, Provider::Claude, Path::new(CLI), 1).unwrap();
+        let mut allowed = allow(&std::fs::read_to_string(&config).unwrap());
+        let mut expected = claude_rules(Path::new(CLI));
+        allowed.sort();
+        expected.sort();
+        assert_eq!(allowed, expected);
+        assert_eq!(status_at(&config, Provider::Claude, Path::new(CLI)).state, HookState::Connected);
+
+        let codex = dir.path().join("hooks.json");
+        register_at(&codex, Provider::Codex, Path::new(CLI), 2).unwrap();
+        let rules = codex_rules_path(&codex);
+        let written = std::fs::read_to_string(&rules).unwrap();
+        std::fs::write(&rules, &written[..written.find("prefix_rule(\n    pattern = [\"C:/Apps/lore/lore-cli.exe\", \"project\"]").unwrap()]).unwrap();
+        assert_eq!(status_at(&codex, Provider::Codex, Path::new(CLI)).state, HookState::Incomplete);
+        let hooks = std::fs::read_to_string(&codex).unwrap();
+        assert_eq!(register_at(&codex, Provider::Codex, Path::new(CLI), 3).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), written);
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), hooks);
+        assert!(!dir.path().join("hooks.json.lore-backup-3").exists());
+    }
+
     #[test]
     fn a_mark_rule_for_an_old_install_path_is_replaced() {
-        let old = r#"{"permissions": {"allow": ["Bash(D:/old/lore-cli.exe mark *)", "Bash(npm test)"]}}"#;
+        let old = r#"{"permissions": {"allow": ["Bash(D:/old/lore-cli.exe mark *)", "Bash(D:/old/lore-cli.exe project)", "Bash(npm test)"]}}"#;
         let updated = add_rules(Some(old), &claude_rules(Path::new(CLI))).unwrap();
         let mut expected = vec!["Bash(npm test)".to_string()];
         expected.extend(claude_rules(Path::new(CLI)));
@@ -555,11 +603,12 @@ mod tests {
         register_at(&config, Provider::Codex, Path::new(CLI), 1).unwrap();
         let written = std::fs::read_to_string(&rules).unwrap();
         assert!(written.contains("pattern = [\"C:/Apps/lore/lore-cli.exe\", \"mark\"]"), "{written}");
+        assert!(written.contains("pattern = [\"C:/Apps/lore/lore-cli.exe\", \"project\"]"), "{written}");
         assert!(written.contains("decision = \"allow\""), "{written}");
         assert_eq!(status_at(&config, Provider::Codex, Path::new(CLI)).state, HookState::Connected);
 
         std::fs::remove_file(&rules).unwrap();
-        assert_eq!(status_at(&config, Provider::Codex, Path::new(CLI)).state, HookState::Missing);
+        assert_eq!(status_at(&config, Provider::Codex, Path::new(CLI)).state, HookState::Incomplete);
         register_at(&config, Provider::Codex, Path::new(CLI), 2).unwrap();
         assert_eq!(status_at(&config, Provider::Codex, Path::new(CLI)).state, HookState::Connected);
 

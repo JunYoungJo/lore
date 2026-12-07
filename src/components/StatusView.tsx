@@ -163,6 +163,18 @@ function tasks(snapshot: Snapshot, now: number, showQueue: (focus: QueueGroup) =
       run: () => void api.openIntegrations(),
     });
   }
+  const heldBack = snapshot.connections.flatMap((connection) => connection.heldBack);
+  if (heldBack.length > 0) {
+    list.push({
+      key: "held-back",
+      glyph: Plug,
+      tint: "amber",
+      title: heldBack.length === 1 ? "Update not applied to a file you edited" : "Update not applied to files you edited",
+      detail: `Lore was updated, but you edited ${heldBack.join(" and ")}, so ${heldBack.length === 1 ? "it was" : "they were"} left as is.`,
+      action: "Open",
+      run: () => void api.openIntegrations(),
+    });
+  }
   const { candidates } = snapshot;
   if (candidates.candidates > 0) {
     const auto = snapshot.settings.autoApprove ? `approved automatically after ${plural(snapshot.settings.autoApproveDays, "day")}` : null;

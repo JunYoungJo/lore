@@ -250,7 +250,7 @@ export interface Settings {
 
 export type EditableSettings = Pick<Settings, "knowledgeRoot" | "backend" | "fallback" | "models" | "efforts" | "modelTimeoutSecs" | "qmdTimeoutSecs">;
 
-export type HookState = "connected" | "other_path" | "missing";
+export type HookState = "connected" | "other_path" | "incomplete" | "missing";
 
 export interface HookStatus {
   provider: Provider;
@@ -266,6 +266,8 @@ export type ConnectionState = "connected" | "partial" | "missing";
 export interface Connection {
   provider: Provider;
   state: ConnectionState;
+  /** Files the user edited, so an update of Lore left them with its older version. */
+  heldBack: string[];
 }
 
 export type ChangeKind = "modified" | "added" | "deleted";

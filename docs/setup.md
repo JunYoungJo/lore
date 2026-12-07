@@ -20,7 +20,7 @@ Closing the setup window retains a running terminal command. **Stop** terminates
 
 **Manage integrations** (titled **Manage Lore**) is separate from the introduction. Its left list shows each item with its state: Codex and Claude Code under **AI tools**, and **Memory folder**, **Search index** and **Tools** under **This PC**. The header counts the items that need attention. It opens on the first such item.
 
-- **AI tool pages** list each part Lore installs (qmd MCP, memory guidance, memory search skill, session hooks) with its file and state, and say why a part needs repair. For hooks that run another copy of Lore, the page names both locations. The account row shows the CLI sign-in state from the same check the introduction uses, and offers **Sign in** when needed. **Connect** or **Repair connection** applies the reviewed plan; **Review changes** shows the content Lore writes. **Disconnect** is a link at the end of the row. The Codex page explains hook trust and can open Codex in the terminal.
+- **AI tool pages** list each part Lore installs (qmd MCP, memory guidance, memory skill, session hooks) with its file and state, and say why a part needs repair. For hooks that run another copy of Lore, the page names both locations. The account row shows the CLI sign-in state from the same check the introduction uses, and offers **Sign in** when needed. **Connect** or **Repair connection** applies the reviewed plan; **Review changes** shows the content Lore writes. **Disconnect** is a link at the end of the row. The Codex page explains hook trust and can open Codex in the terminal.
 - **Memory folder** shows the folder, whether it is a Git repository, and its branch and upstream. **Change…** opens the existing/new/clone form; after a change, the list shows that the index must be built and the connections repaired for the new folder.
 - **Search index** shows the embedding model, collections and local paths, and can refresh or build the index. **Change…** switches between Qwen3-Embedding-0.6B and embeddinggemma-300M, the two model families qmd 2.8.3 formats queries for. Lore writes `models.embed` in the index config and runs `qmd update` and `qmd embed -f`. The whole index is rebuilt on this PC; semantic search returns nothing until it finishes, and open AI sessions should be restarted afterwards. Another PC is not affected.
 - **Tools** shows Node.js, Git, qmd (and Homebrew SQLite on macOS) with their paths and offers an installer only for what is missing.
@@ -42,7 +42,7 @@ The embedded terminal appears at the bottom only after an install, sign-in, clon
 | --- | --- | --- |
 | qmd MCP entry | `$CODEX_HOME/config.toml`, otherwise `~/.codex/config.toml` | `~/.claude.json` |
 | Short memory guidance | `$CODEX_HOME/AGENTS.md`, otherwise `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
-| Memory search skill | `~/.agents/skills/lore-memory/SKILL.md` | `~/.claude/skills/lore-memory/SKILL.md` |
+| Memory skill | `~/.agents/skills/lore-memory/SKILL.md` | `~/.claude/skills/lore-memory/SKILL.md` |
 | Session hooks | existing Lore hook configuration | existing Lore hook configuration |
 
 MCP is named `qmd` and uses the same command, index name, `QMD_CONFIG_DIR`, and `XDG_CACHE_HOME` as this PC's Lore settings. It does not copy another computer's paths. Hook registration uses the CLI bundled beside the running app; apply the connection again after moving from a development executable to an installed app.
@@ -51,9 +51,9 @@ Restart the AI client after installation. In Codex, the user reviews/trusts the 
 
 ## Repair and removal
 
-Client settings are changed only by an explicit connection or disconnection action. **Check again** refreshes Lore's executable detection when a tool was installed or moved. **Apply connection** in management changes only the reviewed resources and registers missing Lore hooks. If a file or index path changed after preview, the user must review it again.
+A client is connected and disconnected only by an explicit action. Once a client is connected to this copy of Lore, an update of Lore brings its entries along: when the app starts, it rewrites the MCP entry, guidance section and skill that still hold exactly what Lore wrote, and adds the hook events and allow rules the new version needs, then shows one desktop notification naming the tools. A file the user edited is left as it is, and the popover's **Needs attention** list names it until it is resolved. A client whose hooks run another copy of Lore is not touched. **Check again** refreshes Lore's executable detection when a tool was installed or moved. **Apply connection** in management changes only the reviewed resources and registers missing Lore hooks. If a file or index path changed after preview, the user must review it again.
 
-Lore records ownership of the MCP entry, its guidance section, and skill in `integrations/<client>.json` in app data. It can update these resources when paths change. An equivalent preexisting entry is reused without claiming ownership. A preexisting Lore guidance section is kept as written, including custom wording. Other instruction sections and installer markers, such as `codebase-memory-mcp`, are kept.
+Lore records ownership of the MCP entry, its guidance section, and skill in `integrations/<client>.json` in app data. It can update these resources when paths change or Lore is updated. An equivalent preexisting entry is reused without claiming ownership. A preexisting Lore guidance section is kept as written, including custom wording. Other instruction sections and installer markers, such as `codebase-memory-mcp`, are kept.
 
 If an unowned qmd entry or skill conflicts, or an owned resource was edited outside Lore, automatic replacement is blocked. The preview identifies the affected file. After resolving it, check and review again. A connection failure may leave some resources installed; reopening the guide shows their current state so it can be retried.
 

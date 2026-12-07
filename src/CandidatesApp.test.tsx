@@ -199,7 +199,22 @@ describe("candidates window", () => {
     await open();
     await userEvent.click(row(LESSON));
     expect(detail()).toHaveTextContent("Agent");
-    expect(detail()).toHaveTextContent("These are the agent’s words, not yours.");
+    expect(detail()).toHaveTextContent("동기 명령에서 창을 만들자 교착이 일어났습니다.");
+    expect(detail()).toHaveTextContent("The agent found this; nothing you said is attached.");
+  });
+
+  it("does not repeat the sentence as evidence when the agent's words are the sentence itself", async () => {
+    const found = { ...LESSON, evidence: [{ ...LESSON.evidence[0], quote: LESSON.text }] };
+    const approved = candidate(6, { text: "작업이 끝나도 알림을 띄우지 않는다.", evidence: [{ ref: "L40", quote: "작업이 끝나도 알림을 띄우지 않는다.", speaker: "agent", at: "" }, { ref: "t39", quote: "그래, 알림은 끄자", speaker: "user", at: "2026-12-07 10:00:00" }] });
+    await open(snapshot({ waiting: [found, approved] }));
+    expect(within(detail()).getAllByText(LESSON.text)).toHaveLength(1);
+    expect(detail()).not.toHaveTextContent(/Agent/);
+    expect(detail()).toHaveTextContent("The agent found this; nothing you said is attached.");
+    await userEvent.click(row(approved));
+    expect(within(detail()).getAllByText(approved.text)).toHaveLength(1);
+    expect(detail()).toHaveTextContent("You · 2026-12-07 10:00");
+    expect(detail()).toHaveTextContent("그래, 알림은 끄자");
+    expect(detail()).not.toHaveTextContent("The agent found this");
   });
 
   it("rewords the sentence: Enter saves, Shift+Enter keeps a new line, Esc and an unchanged sentence save nothing", async () => {
@@ -386,13 +401,11 @@ describe("candidates window", () => {
     expect(api.openNote).toHaveBeenCalledWith("projects/lore/candidate-queue.md");
   });
 
-  it("approves the undecided candidates together, but not one that arrived while the window was open until it is seen", async () => {
+  it("approves together every undecided candidate in the list, one that arrived while the window was open included", async () => {
     const served = await open(snapshot({ waiting: [LOCAL, DIFFERS] }));
     served.next = snapshot();
     await stateChanged();
     expect(await within(list()).findByRole("button", { name: new RegExp(LESSON.text) })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve 2 undecided candidates" })).toBeEnabled();
-    await userEvent.click(row(LESSON));
     await userEvent.click(screen.getByRole("button", { name: "Approve 3 undecided candidates" }));
     expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Approved", "Approved", "Approved"]);
     expect(screen.getByRole("button", { name: "Approve 0 undecided candidates" })).toBeDisabled();
@@ -400,20 +413,27 @@ describe("candidates window", () => {
     expect(api.approveCandidates).not.toHaveBeenCalled();
   });
 
-  it("discards the undecided candidates together, but not a decided one, nor one that arrived while the window was open until it is seen", async () => {
+  it("discards together every undecided candidate in the list, but not a decided one", async () => {
     const served = await open(snapshot({ waiting: [LOCAL, DIFFERS] }));
     await userEvent.keyboard("a");
     served.next = snapshot();
     await stateChanged();
     expect(await within(list()).findByRole("button", { name: new RegExp(LESSON.text) })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Discard 1 undecided candidate" }));
-    expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Approved", "Discarded", "Not decided"]);
-    await userEvent.click(row(LESSON));
-    await userEvent.click(screen.getByRole("button", { name: "Discard 1 undecided candidate" }));
+    await userEvent.click(screen.getByRole("button", { name: "Discard 2 undecided candidates" }));
     expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Approved", "Discarded", "Discarded"]);
     expect(screen.getByRole("button", { name: "Discard 0 undecided candidates" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Apply: approve 1, discard 2" })).toBeEnabled();
     expect(api.discardCandidates).not.toHaveBeenCalled();
+  });
+
+  it("discards together the candidates that arrive after earlier ones were applied, all of them at once", async () => {
+    const served = await open(snapshot({ waiting: [LOCAL] }));
+    await userEvent.click(screen.getByRole("button", { name: "Discard 1 undecided candidate" }));
+    served.next = snapshot({ waiting: [DIFFERS, LESSON, ENDS] });
+    await userEvent.click(screen.getByRole("button", { name: "Apply: discard 1" }));
+    expect(await screen.findByText("3 candidates waiting · 0 decided")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Discard 3 undecided candidates" }));
+    expect([DIFFERS, LESSON, ENDS].map(stateOf)).toEqual(["Discarded", "Discarded", "Discarded"]);
   });
 
   it("keeps its place when the candidate in view leaves the list", async () => {

@@ -217,6 +217,18 @@ describe("separate integration management", () => {
     await waitFor(() => expect(api.setupConnect).toHaveBeenCalledWith("codex", "codex-review-token"));
   });
 
+  it("says that hooks of this copy that lack what this version adds will be updated, not added", async () => {
+    const claude = current.clients.find((client) => client.provider === "claude")!;
+    claude.plan!.resources.forEach((resource) => { resource.state = "ready"; });
+    claude.hooks = { ...claude.hooks, state: "incomplete", found: claude.hooks.command };
+    render(<IntegrationManager />);
+    const page = await screen.findByRole("region", { name: "Claude Code" });
+    expect(within(rail()).getByRole("button", { name: /Claude Code.*Needs repair/ })).toBeInTheDocument();
+    expect(page).toHaveTextContent("Session hooks");
+    expect(page).toHaveTextContent("Will update");
+    expect(page).not.toHaveTextContent("Will add");
+  });
+
   it("keeps a conflicting file and does not offer the repair", async () => {
     const claude = current.clients.find((client) => client.provider === "claude")!;
     claude.plan!.canApply = false;

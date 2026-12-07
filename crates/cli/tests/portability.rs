@@ -80,9 +80,10 @@ fn uninstall_cleanup_removes_owned_integrations_and_keeps_other_settings() {
     let config = user_root.join(".claude.json");
     std::fs::write(&config, r#"{"keep":true,"mcpServers":{"other":{"command":"other"}}}"#).unwrap();
     let settings = Settings { commands: Commands { qmd: vec!["fixture-qmd".into()], ..Default::default() }, ..Default::default() };
-    let plan = setup::plan(&user_root, &paths, Provider::Claude, &settings).unwrap();
-    setup::connect(&user_root, &paths, Provider::Claude, &settings, &plan.token).unwrap();
-    hooks::register_at(&user_root.join(".claude/settings.json"), Provider::Claude, std::path::Path::new(env!("CARGO_BIN_EXE_lore-cli")), 1).unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_lore-cli"));
+    let plan = setup::plan(&user_root, &paths, Provider::Claude, &settings, cli).unwrap();
+    setup::connect(&user_root, &paths, Provider::Claude, &settings, cli, &plan.token).unwrap();
+    hooks::register_at(&user_root.join(".claude/settings.json"), Provider::Claude, cli, 1).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_lore-cli"))
         .args(["integrations", "disconnect", "claude"])
         .env("LORE_HOME", &paths.root).env("HOME", &user_root).env("USERPROFILE", &user_root)

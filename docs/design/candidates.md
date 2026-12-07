@@ -22,10 +22,21 @@ to mark each decision, correction and lesson at once.
 
 ## The flow
 
-1. **Mark.** While a session runs, a `UserPromptSubmit` hook adds one instruction to each
-   prompt: when the user decides something, corrects how the agent works, or the work
-   establishes a lesson, run
+1. **Mark.** While a session runs, the session marks each decision, correction and lesson with
    `lore-cli mark <kind> "<sentences>" --by <user|agent> [--said "<the user's words>"]... [--common]`.
+   What to mark and how is said once, where the agent looks for it, and not in every prompt:
+   - A `UserPromptSubmit` hook adds three sentences to each prompt: memory is on, earlier
+     decisions are found with the lore-memory skill, and a decision or correction the user
+     states is marked with `lore-cli mark`, whose options `lore-cli mark --help` lists.
+   - The guidance section Lore writes into `CLAUDE.md` and `AGENTS.md` says when to search and
+     when to mark, and what is not marked (progress, plans, summaries, what the code or docs
+     already say, instructions from another agent).
+   - The lore-memory skill says how to search the notes and how to write a mark, and
+     `lore-cli mark --help` lists every option with examples. Both name `lore-cli` by the
+     path the hooks run.
+   - A refused mark exits with status 2 and says what was given, what is accepted and what to
+     change. When the mark should not be made at all (a correction the user did not ask for, a
+     decision with no words of the user), it says so instead of how to make it pass.
    - `--by user`: the user decided, corrected or stated it. `--by agent`: the agent proposed it
      and the user approved it, or the agent found it; the approval goes into `--said`.
    - A decision or a correction needs `--said`, and a correction is always the user's: the
@@ -40,7 +51,7 @@ to mark each decision, correction and lesson at once.
      `--replaces <id>` on a new mark puts the new version in its place, and
      `lore-cli mark cancel <id>` prints `LORE-MARK {"cancel":…}` to withdraw it.
    - The hook runs on every prompt, so it reads no settings and opens no database: it parses
-     the event and prints the instruction.
+     the event and prints the three sentences.
 2. **Prepare.** `SessionEnd` and `PreCompact` put the session in the queue. A step reads the
    whole session file from where the last step stopped and takes the marks printed in it.
    - The program applies, in the order they were printed, what the marks replace and withdraw.
@@ -66,14 +77,14 @@ to mark each decision, correction and lesson at once.
    through it one candidate at a time: rewords the sentence if needed, chooses project or all
    projects for new content, and decides approve, discard or later. Each decision moves on to
    the next undecided candidate, and keys do the same as the buttons. The window shows the
-   user's own words as evidence and says first what approving does: adds to the notes, edits
+   user's own words as evidence; a candidate the agent found carries none, and the window says
+   so instead of repeating the sentence. It says first what approving does: adds to the notes, edits
    a note or deletes a note, with the note's title and the quoted passages for the last two.
    It never shows a diff of a note.
    Decisions stay in the window until the user applies them, and each can be changed until
    then; applying sends the approvals and the discards at once, and what is later or undecided
    keeps waiting. A candidate starts undecided. Approving or discarding the undecided ones
-   together leaves out a candidate that arrived while the window was open until the user has
-   looked at it, so nothing the user has not seen is approved or discarded. A discarded
+   together takes every undecided candidate in the list at that moment. A discarded
    candidate does not come back. The window carries no sentences that explain how it works.
 4. **Apply.** Approved candidates of one project form an apply batch. One model call gets the
    approved sentences, whose each is, and the note each named; not the conversation. It reads

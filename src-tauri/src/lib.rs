@@ -54,6 +54,7 @@ pub fn run() {
             let _ = handle.notification().on_action(move |_| tray::open_popover(&opener));
             watch::spawn(handle.clone());
             commands::refresh_catalog(&handle);
+            setup::refresh_connections(handle.clone());
             cleanup::refresh_due(&handle);
             background::spawn(handle.clone());
             updates::check_on_startup(handle);

@@ -62,6 +62,12 @@ pub struct CliAvailable {
 pub struct Connection {
     pub provider: Provider,
     pub state: &'static str,
+    /// Files the user edited, so an update of Lore left them with its older version.
+    pub held_back: Vec<String>,
+}
+
+fn from_home(path: &Path, home: &Path) -> String {
+    path.strip_prefix(home).map(|rest| format!("~/{}", rest.to_string_lossy())).unwrap_or_else(|_| path.to_string_lossy().into_owned()).replace('\\', "/")
 }
 
 fn error(value: impl std::fmt::Display) -> String {
@@ -86,18 +92,22 @@ fn hook_statuses() -> Vec<HookStatus> {
 }
 
 fn connections(settings: &Settings, paths: &Paths, hooks: &[HookStatus]) -> Vec<Connection> {
+    let (cli, home) = (cli_path(), platform::home());
     hooks
         .iter()
         .map(|hook| {
-            let states: Option<Vec<String>> = setup::plan(&platform::home(), paths, hook.provider, settings).ok().map(|plan| plan.resources.into_iter().map(|resource| resource.state).collect());
-            let ready = states.as_ref().is_some_and(|states| states.iter().all(|state| state == "ready" || state == "preserved"));
-            let untouched = states.as_ref().map_or(true, |states| states.iter().all(|state| state == "add"));
+            let plan = setup::plan(&home, paths, hook.provider, settings, &cli).ok();
+            let states: Option<Vec<&str>> = plan.as_ref().map(|plan| plan.resources.iter().map(|resource| resource.state.as_str()).collect());
+            let ready = states.as_ref().is_some_and(|states| states.iter().all(|state| *state == "ready" || *state == "preserved"));
+            let untouched = states.as_ref().is_none_or(|states| states.iter().all(|state| *state == "add"));
             let state = match hook.state {
                 HookState::Connected if ready => "connected",
                 HookState::Missing if untouched => "missing",
                 _ => "partial",
             };
-            Connection { provider: hook.provider, state }
+            let ours = matches!(hook.state, HookState::Connected | HookState::Incomplete);
+            let held_back = plan.as_ref().filter(|_| ours).map(|plan| setup::held_back(plan).into_iter().map(|path| from_home(path, &home)).collect()).unwrap_or_default();
+            Connection { provider: hook.provider, state, held_back }
         })
         .collect()
 }
