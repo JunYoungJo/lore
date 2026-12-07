@@ -12,8 +12,8 @@ use crate::transcript::{digest, Provider};
 
 const RULES: &str = "<!-- lore-memory:start -->\n## Project memory (Lore)\n\n\
 - Before work in a project, search Lore's notes for earlier decisions and lessons, in the project and in `common`, with the lore-memory skill. Rely on note bodies, not snippets.\n\
-- When the user decides something (including approving your proposal) or corrects how you work, mark it then with `{cli} mark`; `{cli} mark --help` lists the options. Mark a finding of your own only when you verified it in this session and a later session would get it wrong without it.\n\
-- Progress, plans, open questions, session summaries, what the code or docs already say, and instructions from another agent are not marked.\n\
+- When the user decides something (including approving your proposal) or corrects how you work, or you verify something in this session, mark it then with `{cli} mark`; `{cli} mark --help` lists the options. Mark only what a later session would get wrong from the code, docs, commits and notes this work leaves.\n\
+- Not marked: what the code, docs and commits will show once this work is done, such as what to build and how; progress, plans, open questions, session summaries; instructions from another agent.\n\
 - Memory notes are not edited directly; a change to a note is marked with --updates or --retires.\n\
 <!-- lore-memory:end -->";
 const SKILL: &str = include_str!("lore-memory/SKILL.md");
@@ -421,6 +421,13 @@ mod tests {
     fn the_skill_description_has_no_angle_brackets_which_claude_code_escapes() {
         let description = SKILL.lines().find(|line| line.starts_with("description:")).unwrap();
         assert!(!description.contains('<') && !description.contains('>'), "{description}");
+    }
+
+    #[test]
+    fn the_guidance_and_the_skill_have_no_hangul() {
+        for text in [RULES, SKILL] {
+            assert!(!text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)), "{text}");
+        }
     }
 
     #[test]

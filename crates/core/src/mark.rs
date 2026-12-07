@@ -61,7 +61,7 @@ Output: one line, LORE-MARK {{...}}, with the mark's id. Nothing is written now.
 Exit status: 0 the mark was printed; 2 the mark was refused, with the reason on stderr.
 
 Examples:
-  lore-cli mark decision \"Finished jobs raise no desktop alert; the user wants the tray quiet.\" --by user --said \"완료 알림은 끄자\"
+  lore-cli mark decision \"Commits in this repository use the personal Git account, not the company one.\" --by user --said \"Use my personal account for commits here, not the company one\"
   lore-cli mark lesson \"Codex skips a changed hook until the user trusts it, so a new Lore hook does nothing in Codex before that.\" --by agent
   lore-cli mark cancel 3fa9c2",
         quote_min = crate::prepare::QUOTE_MIN
@@ -489,6 +489,7 @@ mod tests {
         assert!(text.contains("lore-cli mark cancel <id>"));
         assert!(text.contains(&format!("at most {TEXT_LIMIT} characters")));
         assert!(text.contains(&format!("Under {} characters", crate::prepare::QUOTE_MIN)));
+        assert!(!text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)));
         assert!(asks_help(&args(&["--help"])) && asks_help(&args(&["decision", "x", "-h"])));
         assert!(!asks_help(&args(&["lesson", "Run with --help first.", "--by", "agent"])));
     }

@@ -25,13 +25,17 @@ to mark each decision, correction and lesson at once.
 1. **Mark.** While a session runs, the session marks each decision, correction and lesson with
    `lore-cli mark <kind> "<sentences>" --by <user|agent> [--said "<the user's words>"]... [--common]`.
    What to mark and how is said once, where the agent looks for it, and not in every prompt:
-   - A `UserPromptSubmit` hook adds three sentences to each prompt: memory is on, earlier
-     decisions are found with the lore-memory skill, and a decision or correction the user
-     states is marked with `lore-cli mark`, whose options `lore-cli mark --help` lists.
+   - A `UserPromptSubmit` hook adds four sentences to each prompt: memory is on, earlier
+     decisions are found with the lore-memory skill, a decision or correction the user states
+     is marked with `lore-cli mark`, whose options `lore-cli mark --help` lists, and progress,
+     plans and instructions from other agents are not recorded.
    - The guidance section Lore writes into `CLAUDE.md` and `AGENTS.md` says when to search and
-     when to mark, and what is not marked (progress, plans, summaries, what the code or docs
-     already say, instructions from another agent).
-   - The lore-memory skill says how to search the notes and how to write a mark, and
+     when to mark, that only what a later session would get wrong from the code, docs, commits
+     and notes the work leaves is marked, and what is not marked (what the code, docs and commits
+     will show once the work is done, such as what to build and how; progress, plans, summaries;
+     instructions from another agent).
+   - The lore-memory skill says the same about what to mark, with examples of what is marked,
+     how to search the notes and how to write a mark, and
      `lore-cli mark --help` lists every option with examples. Both name `lore-cli` by the
      path the hooks run.
    - A refused mark exits with status 2 and says what was given, what is accepted and what to

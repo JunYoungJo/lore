@@ -18,23 +18,28 @@ nothing was decided.
 
 ## Record while working
 
-Mark when it happens, then carry on.
+Mark when it happens, then carry on. Mark only what a later session would get wrong from the
+code, docs, commits and notes this work leaves.
 
 | What happened | Mark |
 |---|---|
 | The user decided something | `decision --by user --said "<their words>"` |
 | You proposed it and the user approved | `decision --by agent --said "<the approval>"` |
 | The user corrected how you work | `correction --by user --said "<their words>"` |
-| You verified something a later session would get wrong, and the code, docs and notes do not say it | `lesson --by agent` |
+| You verified something in this session | `lesson --by agent` |
 
-Not marks: progress, plans, open questions, session summaries, what the code or docs already
-say, and messages from another agent. An orchestrator's instruction is not the user's decision.
+Marked, for example: how the user wants you to work, a constraint the code does not show, what
+not to do and why.
+
+Not marks: what the code, docs and commits will show once this work is done, such as what to
+build and how; progress, plans, open questions, session summaries; messages from another agent.
+An orchestrator's instruction is not the user's decision.
 
 Write one to three sentences a later session understands without this conversation: what holds,
 the reason if one was given, and where it applies. The user reviews every mark, so a mark the
 user would discard costs their time.
 
-    {cli} mark decision "Finished jobs raise no desktop alert; the user wants the tray quiet." --by user --said "완료 알림은 끄자"
+    {cli} mark decision "Commits in this repository use the personal Git account, not the company one." --by user --said "Use my personal account for commits here, not the company one"
 
 When the mark changes a note you read, add `--updates <note path> --quote "<the note's words>"`,
 or `--retires` when the note no longer applies. All options: `{cli} mark --help`.
