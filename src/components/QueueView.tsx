@@ -1,7 +1,7 @@
 import { CircleAlert, Clock, LoaderCircle, RotateCw, type LucideIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
-import { JobActions } from "@/components/JobActions";
+import { FailedActions, JobActions } from "@/components/JobActions";
 import type { Current, Job, Snapshot } from "@/ipc/contract";
 import { elapsed, fileName, minutesUntil, providerLabel, relativeTime } from "@/format";
 import { useAppStore, type QueueGroup } from "@/store/appStore";
@@ -114,6 +114,7 @@ export function QueueView({ snapshot }: { snapshot: Snapshot }) {
                 {title}
                 <span className="eyebrow-count">{jobs.length}</span>
               </span>
+              {group === "failed" && jobs.length > 1 && <FailedActions jobs={jobs} />}
             </div>
             {jobs.length === 0 ? <div className="queue-empty">{empty}</div> : jobs.map((job) => <QueueRow key={job.id} job={job} group={group} current={snapshot.current} now={now} />)}
           </section>

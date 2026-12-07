@@ -29,8 +29,8 @@ interface AppStore {
   showQueue: (focus: QueueGroup) => void;
   saveSettings: (patch: Partial<EditableSettings>) => Promise<boolean>;
   togglePause: () => Promise<void>;
-  retry: (id: string) => Promise<void>;
-  discard: (id: string) => Promise<void>;
+  retry: (ids: string[]) => Promise<void>;
+  discard: (ids: string[]) => Promise<void>;
   clearActivity: () => Promise<void>;
   setAutoCleanup: (enabled: boolean) => Promise<void>;
   setAutoApprove: (enabled: boolean, days: number) => Promise<void>;
@@ -112,8 +112,8 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     togglePause: () => attempt(() => api.setPaused(!(get().snapshot?.settings.paused ?? false))),
-    retry: (id) => attempt(() => api.retryJob(id)),
-    discard: (id) => attempt(() => api.discardJob(id)),
+    retry: (ids) => attempt(() => api.retryJobs(ids)),
+    discard: (ids) => attempt(() => api.discardJobs(ids)),
     clearActivity: () => attempt(() => api.clearActivity()),
     setAutoCleanup: (enabled) => attempt(() => api.setAutoCleanup(enabled)),
     setAutoApprove: (enabled, days) => attempt(() => api.setAutoApprove(enabled, days)),

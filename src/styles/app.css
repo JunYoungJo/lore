@@ -1004,6 +1004,11 @@ svg.kind-deleted {
   color: var(--text2);
 }
 
+.eyebrow-actions {
+  display: flex;
+  gap: 12px;
+}
+
 .confirm-card {
   position: fixed;
   z-index: 10;

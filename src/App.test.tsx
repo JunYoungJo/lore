@@ -8,8 +8,8 @@ const api = vi.hoisted(() => ({
   getSnapshot: vi.fn(),
   getQueue: vi.fn(),
   setPaused: vi.fn(),
-  retryJob: vi.fn(),
-  discardJob: vi.fn(),
+  retryJobs: vi.fn(),
+  discardJobs: vi.fn(),
   saveSettings: vi.fn(),
   setAutostart: vi.fn(),
   setSyncEnabled: vi.fn(),
@@ -767,14 +767,71 @@ describe("queue view", () => {
   }
 
   it("retries a failed job", async () => {
-    api.retryJob.mockResolvedValue(true);
+    api.retryJobs.mockResolvedValue(1);
     const failed = await openFailed();
     await userEvent.click(within(failed).getByRole("button", { name: "Retry" }));
-    expect(api.retryJob).toHaveBeenCalledWith("f1");
+    expect(api.retryJobs).toHaveBeenCalledWith(["f1"]);
+  });
+
+  it("offers to skip or retry all only when more than one session failed", async () => {
+    const failed = await openFailed();
+    expect(within(failed).queryByRole("button", { name: "Skip all" })).not.toBeInTheDocument();
+    expect(within(failed).queryByRole("button", { name: "Retry all" })).not.toBeInTheDocument();
+  });
+
+  const twoFailed = [...queued, job({ id: "f2", status: "failed", project: "sample-app", sessionId: "failed-2", lastError: "Transcript file not found" })];
+
+  async function openTwoFailed() {
+    api.getSnapshot.mockResolvedValue(snapshot());
+    api.getQueue.mockResolvedValue(twoFailed);
+    render(<App />);
+    const attention = await screen.findByRole("region", { name: "Needs attention" });
+    await userEvent.click(within(attention).getByRole("button", { name: "View" }));
+    return screen.findByRole("region", { name: "Failed" });
+  }
+
+  it("retries every failed session at once without asking", async () => {
+    api.retryJobs.mockResolvedValue(2);
+    const failed = await openTwoFailed();
+    await userEvent.click(within(failed).getByRole("button", { name: "Retry all" }));
+    expect(api.retryJobs).toHaveBeenCalledWith(["f1", "f2"]);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("skips every failed session after one confirmation naming how many", async () => {
+    api.discardJobs.mockResolvedValue(2);
+    const failed = await openTwoFailed();
+    const trigger = within(failed).getByRole("button", { name: "Skip all" });
+    await userEvent.click(trigger);
+    const confirm = screen.getByRole("alertdialog", { name: "Skip all failed sessions confirmation" });
+    expect(confirm).toHaveTextContent("Skip what these 2 sessions hold so far?");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(api.discardJobs).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+
+    await userEvent.click(trigger);
+    await userEvent.click(within(screen.getByRole("alertdialog", { name: "Skip all failed sessions confirmation" })).getByRole("button", { name: "Skip 2" }));
+    expect(api.discardJobs).toHaveBeenCalledWith(["f1", "f2"]);
+  });
+
+  it("does not skip a session that failed while the confirmation was open", async () => {
+    api.discardJobs.mockResolvedValue(2);
+    const failed = await openTwoFailed();
+    await userEvent.click(within(failed).getByRole("button", { name: "Skip all" }));
+
+    api.getQueue.mockResolvedValue([...twoFailed, job({ id: "f3", status: "failed", project: "sample-app", sessionId: "failed-3", lastError: "Model timeout" })]);
+    const [[stateChanged]] = api.onStateChanged.mock.calls as unknown as [[() => void]];
+    await act(async () => stateChanged());
+    expect(await within(failed).findByText("failed-3")).toBeInTheDocument();
+
+    const confirm = screen.getByRole("alertdialog", { name: "Skip all failed sessions confirmation" });
+    expect(confirm).toHaveTextContent("Skip what these 2 sessions hold so far?");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Skip 2" }));
+    expect(api.discardJobs).toHaveBeenCalledWith(["f1", "f2"]);
   });
 
   it("skips a failed job only after a second confirmation in a card that leaves the row as it was", async () => {
-    api.discardJob.mockResolvedValue(true);
+    api.discardJobs.mockResolvedValue(1);
     const failed = await openFailed();
     const trigger = within(failed).getByRole("button", { name: "Skip" });
     await userEvent.click(trigger);
@@ -783,16 +840,16 @@ describe("queue view", () => {
     expect(failed).not.toContainElement(confirm);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    expect(api.discardJob).not.toHaveBeenCalled();
+    expect(api.discardJobs).not.toHaveBeenCalled();
     expect(trigger).toHaveFocus();
 
     await userEvent.click(trigger);
     await userEvent.click(within(screen.getByRole("alertdialog", { name: "Skip failed session confirmation" })).getByRole("button", { name: "Skip" }));
-    expect(api.discardJob).toHaveBeenCalledWith("f1");
+    expect(api.discardJobs).toHaveBeenCalledWith(["f1"]);
   });
 
   it("shows why skipping failed", async () => {
-    api.discardJob.mockRejectedValue("File error: the file is in use by another process.");
+    api.discardJobs.mockRejectedValue("File error: the file is in use by another process.");
     const failed = await openFailed();
     await userEvent.click(within(failed).getByRole("button", { name: "Skip" }));
     await userEvent.click(within(screen.getByRole("alertdialog", { name: "Skip failed session confirmation" })).getByRole("button", { name: "Skip" }));

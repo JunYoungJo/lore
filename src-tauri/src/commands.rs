@@ -192,17 +192,34 @@ pub async fn set_paused(app: AppHandle, paused: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn retry_job(app: AppHandle, id: String) -> Result<bool, String> {
+pub async fn retry_jobs(app: AppHandle, ids: Vec<String>) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let queue = Queue::open(&state.paths.database()).map_err(error)?;
-        let retried = queue.retry(&id, worker::now()).map_err(error)?;
+        let results = ids.iter().map(|id| queue.retry(id, worker::now())).collect();
         state.wake();
         let _ = app.emit("state-changed", ());
-        Ok(retried)
+        settle(results, "retried")
     })
     .await
     .map_err(error)?
+}
+
+fn settle(results: Vec<lore_core::error::Result<bool>>, action: &str) -> Result<usize, String> {
+    let total = results.len();
+    let mut changed = 0;
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(done) => changed += usize::from(done),
+            Err(failure) => errors.push(error(failure)),
+        }
+    }
+    match errors.first() {
+        None => Ok(changed),
+        Some(first) if total == 1 => Err(first.clone()),
+        Some(first) => Err(format!("{} of {total} sessions could not be {action}: {first}", errors.len())),
+    }
 }
 
 // Async and off the main thread: a job that has not started yet is named by opening its transcript.
@@ -218,18 +235,17 @@ pub async fn get_queue(app: AppHandle) -> Result<Vec<Job>, String> {
 
 // Async and off the main thread: discarding reads and parses the whole transcript, which can be tens of MB.
 #[tauri::command]
-pub async fn discard_job(app: AppHandle, id: String) -> Result<bool, String> {
-    let handle = app.clone();
-    let discarded = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
+pub async fn discard_jobs(app: AppHandle, ids: Vec<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
         let queue = Queue::open(&state.paths.database()).map_err(error)?;
-        worker::discard(&queue, &state.paths, &id, worker::now()).map_err(error)
+        let results = ids.iter().map(|id| worker::discard(&queue, &state.paths, id, worker::now()).map(|discarded| discarded.is_some())).collect();
+        state.wake();
+        let _ = app.emit("state-changed", ());
+        settle(results, "skipped")
     })
     .await
-    .map_err(error)??;
-    app.state::<AppState>().wake();
-    let _ = app.emit("state-changed", ());
-    Ok(discarded.is_some())
+    .map_err(error)?
 }
 
 #[tauri::command]
@@ -344,5 +360,17 @@ mod tests {
         assert!(!inside(root, Path::new("D:/doc/knowledge-other/a.md")));
         assert!(!inside(root, Path::new("D:/doc/knowledge/../secret.md")));
         assert!(!inside(root, Path::new("C:/Windows/notepad.exe")));
+    }
+
+    #[test]
+    fn an_action_on_several_jobs_counts_those_it_changed_and_names_the_failures() {
+        use lore_core::error::Error;
+        assert_eq!(settle(vec![Ok(true), Ok(false), Ok(true)], "skipped"), Ok(2));
+        assert_eq!(settle(vec![], "skipped"), Ok(0));
+        assert_eq!(settle(vec![Err(Error::transient("Could not decompress the transcript"))], "skipped"), Err("Could not decompress the transcript".into()));
+        assert_eq!(
+            settle(vec![Ok(true), Err(Error::transient("File in use")), Err(Error::permanent("Database is locked"))], "skipped"),
+            Err("2 of 3 sessions could not be skipped: File in use".into())
+        );
     }
 }

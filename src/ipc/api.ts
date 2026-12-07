@@ -8,8 +8,8 @@ export type { Activity, Counts, Current, DiffRow, EditableSettings, HookStatus, 
 export const getSnapshot = (): Promise<Snapshot> => invoke("get_snapshot");
 export const getQueue = (): Promise<Job[]> => invoke("get_queue");
 export const setPaused = (paused: boolean): Promise<void> => invoke("set_paused", { paused });
-export const retryJob = (id: string): Promise<boolean> => invoke("retry_job", { id });
-export const discardJob = (id: string): Promise<boolean> => invoke("discard_job", { id });
+export const retryJobs = (ids: string[]): Promise<number> => invoke("retry_jobs", { ids });
+export const discardJobs = (ids: string[]): Promise<number> => invoke("discard_jobs", { ids });
 export const clearActivity = (): Promise<number> => invoke("clear_activity");
 /** Open the candidates window; with a batch, on the Written tab showing that batch. */
 export const openCandidates = (batch?: number): Promise<void> => invoke("open_candidates", { batch: batch ?? null });
