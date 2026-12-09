@@ -57,7 +57,7 @@ Lore records ownership of the MCP entry, its guidance section, and skill in `int
 
 If an unowned qmd entry or skill conflicts, or an owned resource was edited outside Lore, automatic replacement is blocked. The preview identifies the affected file. After resolving it, check and review again. A connection failure may leave some resources installed; reopening the guide shows their current state so it can be retried.
 
-**Disconnect** removes only the still-matching resources Lore owns and Lore's session hooks. It preserves user edits and reused entries, and reports retained edited files. It does not restore an entire old client configuration, uninstall dependencies, delete memories, remove model caches, or revoke client trust. The older **Hook connections** controls and CLI `connect`/`disconnect` still manage hooks only. `lore-cli integrations disconnect <claude|codex>` also removes the unchanged owned MCP, skill, and guidance. The Windows uninstall hook uses this cleanup command on ordinary uninstall; its existing update-mode guard is retained.
+**Disconnect** removes only the still-matching resources Lore owns and Lore's session hooks. It preserves user edits and reused entries, and reports retained edited files. It does not restore an entire old client configuration, uninstall dependencies, delete memories, remove model caches, or revoke client trust. The CLI `connect`/`disconnect` commands manage hooks only. `lore-cli integrations disconnect <claude|codex>` also removes the unchanged owned MCP, skill, and guidance. The Windows uninstall hook uses this cleanup command on ordinary uninstall; its existing update-mode guard is retained.
 
 ## Platforms and limits
 

@@ -35,7 +35,7 @@ Closing the window with **Later** or **Close** in the header keeps the items.
 
 After a sync, if there are **notes changed on both PCs**, the app compares only those notes with the recording CLIs, in the order set under **Settings → Recording**. When the first CLI cannot run, the next one continues from the saved position. Notes changed on only one side are not compared. The comparison reads only data saved at merge time, so recording and sync continue meanwhile. Model calls use your account's usage.
 
-The model reads the changed parts first, then requests additional source text and surrounding conversation segment by segment as needed. The program checks that quotes actually appear in the provided material and that each passage to edit appears exactly once in the merged note; if not, it sends the reason back to the model and asks it to answer again. When an option is applied, it checks again that existing source links are kept. These checks do not prove whether a statement is true, its scope, or whether it is the latest decision. Contradictions the model misses can remain.
+The model reads the changed parts first, then requests more of a note's versions (the common base, this PC's, the other PCs' and the merged one) part by part as needed. The program checks that quotes actually appear in the provided material and that each passage to edit appears exactly once in the merged note; if not, it sends the reason back to the model and asks it to answer again. When an option is applied, it checks again that the note's `Sources` list is left as it is. These checks do not prove whether a statement is true, its scope, or whether it is the latest decision. Contradictions the model misses can remain.
 
 A comparison whose model could not run, for example at a usage limit, is tried again by itself: after 1 minute, then doubling up to a 1-hour interval, 8 tries in all. The sync window says when the next try is. After the last try, or when a comparison fails for another reason, the sync window shows the error with **Try again** and **Skip**. The notes are already synced, so skipping loses nothing. When the app restarts, an in-progress comparison resumes from its saved position.
 
@@ -58,7 +58,7 @@ The app protects recording, review and sync with the same run lock. It does not 
 
 ## Storage and CLI
 
-Per-PC app data stores the last sync time, failure count and items to check in `sync/<memory path hash>/state.json`. `merge-<ID>.json` holds the versions of notes changed on both PCs and their source material, and `analysis-<ID>/` holds the progress of the model comparison. They are deleted once the items and comparisons are all done. This data is not synced through Git.
+Per-PC app data stores the last sync time, failure count and items to check in `sync/<memory path hash>/state.json`. `merge-<ID>.json` holds the base, this PC's, the other PCs' and the merged version of each note changed on both PCs, and `analysis-<ID>/` holds the progress of the model comparison. They are deleted once the items and comparisons are all done. This data is not synced through Git.
 
 Use the CLI after quitting the tray app.
 

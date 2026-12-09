@@ -17,6 +17,8 @@ const browser = spawn(executable, ['--headless', '--disable-gpu', '--disable-bac
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const now = Math.floor(Date.now() / 1000);
 const root = '~/Documents/lore-memory';
+// The settings screen shows the app version; take it from the package so a capture never shows an old one.
+const version = JSON.parse(readFileSync(resolve('package.json'), 'utf8')).version;
 const hook = provider => ({ provider, state: 'connected', config: provider === 'codex' ? '~/.codex/hooks.json' : '~/.claude/settings.json', command: `lore-cli hook ${provider}`, found: `lore-cli hook ${provider}`, error: null });
 const snapshot = {
   state: 'working', current: { jobId: 'sample-active', provider: 'claude', project: 'demo-app', startedAt: now - 34, applying: false },
@@ -31,7 +33,7 @@ const snapshot = {
   update: { phase: 'idle', version: null, notes: null, downloaded: 0, total: null, error: null },
   settings: { knowledgeRoot: root, backend: 'codex', fallback: false, models: { codex: null, claude: null }, efforts: { codex: null, claude: null }, modelTimeoutSecs: 600, qmdTimeoutSecs: 900, claudeProjectsDir: '~/.claude/projects', codexSessionsDir: '~/.codex/sessions', idleSecs: 600, since: now - 86400, paused: false, syncEnabled: false, autoCleanup: false, autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, qmdIndex: 'index', commands: { codex: ['codex'], claude: ['claude'], qmd: ['qmd'] } },
   autostart: false, hooks: [hook('claude'), hook('codex')], connections: [{ provider: 'claude', state: 'connected', heldBack: [] }, { provider: 'codex', state: 'connected', heldBack: [] }],
-  review: 3, reviewing: false, version: '0.1.1', sync: { phase: 'idle', message: null, items: 0, comparing: false, lastSyncedAt: now - 300 }, syncing: false,
+  review: 3, reviewing: false, version, sync: { phase: 'idle', message: null, items: 0, comparing: false, lastSyncedAt: now - 300 }, syncing: false,
   catalog: { codex: [{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', resolved: null, efforts: ['low', 'medium', 'high'] }], claude: [{ value: 'haiku', label: 'Haiku', resolved: null, efforts: [] }] },
   defaultModels: { codex: 'gpt-6.1-sol', claude: 'haiku' }, defaultEfforts: { codex: 'low', claude: null },
 };

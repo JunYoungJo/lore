@@ -32,7 +32,7 @@ Lore is built for developers who work across coding tools, long-running projects
 
 - **You decide what is remembered** — The session you work in marks candidates as it learns them: facts about how tools, systems and the domain behave, practices for how you want the agent to work, and rules all work on the project must follow, each saying whether it is your words or the agent's finding or proposal. What only one feature needs, what the product is, and how the work is going are not kept. Lore lists them, each with the words of yours it rests on. Only what you approve reaches the notes.
 - **Memory you can inspect** — A note carries the quotations it was built from, with who said them and when. A candidate that changes or ends an existing note shows that note's own passages before you approve it.
-- **Continuity across tools and PCs** — Claude Code and Codex can search the same notes through qmd MCP. Git carries the notes and their evidence between PCs; diverged histories have a separate comparison, decision, and final-preview workflow.
+- **Continuity across tools and PCs** — Claude Code and Codex can search the same notes through qmd MCP. Git carries the notes and their evidence between PCs; changes from both sides are merged without asking, and the notes that are worth a look are listed afterwards.
 
 ## Features
 
@@ -43,7 +43,7 @@ Lore is built for developers who work across coding tools, long-running projects
 - **Checkable sources** — Each note lists the quotations it was built from. They are in the note itself, so the evidence travels with it.
 - **Local Markdown, searchable context** — Notes live in a folder you choose. [qmd](https://github.com/tobi/qmd) indexes them for search and retrieval through its MCP server. Candidates stay in the app's database on the PC that produced them.
 - **Review of what you did not decide** — Notes changed by an automatic approval or by a cleanup are listed side by side with what they said before.
-- **Git sharing with conflict review** — Move through changed notes, evidence-backed choices, and a side-by-side final result. Compare related changes even when Git reports no line conflict, then confirm before applying and sharing.
+- **Git sharing that does not wait for you** — A sync commits, merges and pushes without asking. Where both PCs changed the same lines, both are kept and the note is listed to check. Notes changed on both PCs are also compared by the recording model, even when Git reports no line conflict; a disagreement is listed with quoted evidence, wordings to choose from, and the note before and after.
 - **Recoverable background work** — View pending and failed sessions, retry them, or skip what a failed session holds so far. An approved batch that could not be written can be tried again or put back in the list. A failed sync is retried in the background without holding other work.
 - **A tray view of the work** — See what is being read or written, waiting sessions, and recent notes. **Needs attention** collects connection problems, candidates to review, notes to review, failures, and unshared memory; the footer shows sync status and a sync action. Open updated notes from an activity row.
 - **Settings that apply as you change them** — Select a recording model and its supported effort from the CLI's list, or enter a model name when a list is unavailable. Choose a system, light, or dark appearance and configure processing limits.
@@ -111,7 +111,7 @@ macOS builds use ad-hoc signing, without Apple Developer ID or notarization. mac
 - Git 2.38+ for the synchronization workflow, plus a remote and branch upstream when sharing between PCs.
 - For building: stable Rust, Node.js 24, pnpm, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 
-Model calls use the authentication and usage limits of the CLI that runs: the first one under **Settings → Recording**, or the second one when it is turned on and the first cannot run. They may incur provider charges. Conversations and relevant notes are sent to that provider for processing.
+Model calls use the authentication and usage limits of the CLI that runs: the first one under **Settings → Recording**, or the second one when it is turned on and the first cannot run. They may incur provider charges. The approved candidates and the notes used for a request are sent to that provider for processing.
 
 ### Build and run
 
@@ -129,7 +129,7 @@ The build includes `lore-cli` as a sidecar. The app executable is `lore` (`lore.
 
 1. Open the first-run introduction, or use **Settings → Advanced → Run setup guide again** on an existing installation. Try the short memory example, then choose your coding tools and memory folder.
 2. Lore checks the tools and sign-in needed on this PC. Only missing setup is offered. When needed, review a prepared command and select **Run** in the embedded terminal.
-3. Choose an existing memory folder, create a new Git repository, or clone your memory remote. The default location is still `~/Documents/lore-memory`.
+3. Choose an existing memory folder, create a new Git repository, or clone your memory remote. The default location is `~/Documents/lore-memory`.
 4. In preparation, inspect **What will change?** and select **Connect & prepare memory**. Lore prepares search and connects the selected clients through qmd MCP, memory guidance, a memory skill, and session hooks. Existing user instructions and unrelated settings are preserved.
 5. Restart your AI client. In Codex, review and trust Lore's hooks through `/hooks`; check the `qmd` server in `/mcp`. Lore does not grant trust on your behalf.
 6. New indexes use Qwen3-Embedding-0.6B for multilingual search. Existing model choices are preserved; **Manage Lore → Search index** can switch to embeddinggemma-300M and back, rebuilding the index on that PC. The guide shows when preparation is complete.
@@ -188,7 +188,7 @@ Git sharing sends **all committed files in the memory repository**. A note holds
 | Platform | Build configuration | Verification on this branch |
 | --- | --- | --- |
 | macOS | App / DMG | Release CI checks ad-hoc app/CLI signatures for both architectures; Developer ID and notarization are not configured |
-| Windows | NSIS installer | Nov 11 release executable and installer built |
+| Windows | NSIS installer | Release CI runs the tests and builds the installer; no code-signing certificate |
 | Linux | DEB / AppImage | Platform code and CI configured; desktop runtime not checked |
 
 Build and automated-test results do not establish that every hook, notification, or desktop integration works on every OS. The latest UI screenshots use frontend fixtures. Native installation and upgrade flows still need platform-specific checks.
