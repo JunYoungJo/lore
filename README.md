@@ -230,4 +230,4 @@ The evaluations substitute an indexing fixture for qmd. They test model output a
 
 ## License
 
-A distribution license has not been selected. The Rust workspace is currently marked `UNLICENSED`.
+[MIT](LICENSE)

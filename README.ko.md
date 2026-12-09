@@ -224,4 +224,4 @@ node scripts/evaluate-sync.mjs --backend codex
 
 ## 라이선스
 
-배포 라이선스는 아직 정하지 않았습니다. 현재 Rust workspace의 표기는 `UNLICENSED`입니다.
+[MIT](LICENSE)
