@@ -271,6 +271,7 @@ printf '%s|%s|%s\n' "$QMD_CONFIG_DIR" "$XDG_CACHE_HOME" "$*" >> "$log"
 shift 2
 if [ "$1:$2" = 'collection:add' ]; then
   mkdir -p "$QMD_CONFIG_DIR"
+  [ -f "$QMD_CONFIG_DIR/index.yml" ] || printf 'collections:\n' > "$QMD_CONFIG_DIR/index.yml"
   printf '  %s:\n    path: %s\n' "$5" "$3" >> "$QMD_CONFIG_DIR/index.yml"
 fi
 if [ "$1:$2" = 'context:add' ]; then
