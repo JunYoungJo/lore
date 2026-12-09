@@ -41,7 +41,9 @@ gh release edit vX.Y.Z --repo JunYoungJo/lore --draft=false --latest
 
 Until publication, unauthenticated clients cannot download the draft or its manifest. A first installation of the same version reports that it is current; testing a real upgrade requires an older installed version and a newer published release. Do not label that as verified after only testing the current-version check.
 
-For a failed draft build, rerun failed workflow jobs. **Run workflow** can also rebuild an existing version tag. Both paths refuse to modify a published release. If source changes are needed after a tag was created, use a new version/tag rather than moving the existing tag.
+For a failed draft build, rerun failed workflow jobs. **Run workflow** can also rebuild an existing version tag. Both paths refuse to modify a published release.
+
+If source changes are needed after a tag was created and its release is still a draft, the version was never released: keep the version, commit the fix, move the tag to that commit and push it again. The push builds the version again into its draft, or into a new draft if that one was deleted. A published version's tag never moves; a fix to it is a new version.
 
 ## In-app behavior
 
