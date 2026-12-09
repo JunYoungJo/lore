@@ -1,8 +1,9 @@
 # Cleaning a folder by reading it
 
 A cleanup tidies one folder of notes: it merges notes that repeat each other, settles notes that
-disagree when the notes show which is current, removes notes whose subject is gone, and takes
-apart notes built around a session. This document changes how the model gets the notes. What a
+disagree when the notes show which is current, removes notes whose subject is gone, moves a
+project's practices that hold in every project to the shared folder, and takes in the notes of
+folders being merged. This document changes how the model gets the notes. What a
 cleanup may change, and how the result is written, committed and undone, stays as it is.
 
 ## Why

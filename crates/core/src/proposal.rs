@@ -28,7 +28,6 @@ pub struct Change {
     pub path: String,
     #[serde(default)]
     pub title: String,
-    pub kind: String,
     pub authority: String,
     #[serde(default)]
     pub body: String,
@@ -107,7 +106,6 @@ pub struct Scope<'a> {
     pub removable: Vec<String>,
 }
 
-const KINDS: [&str; 3] = ["decision", "lesson", "issue"];
 const AUTHORITIES: [&str; 3] = ["user_decision", "assistant_report", "mixed_evidence"];
 pub const EDIT_OPS: [&str; 4] = ["replace", "append", "add_section", "replace_section"];
 const RESERVED: [&str; 22] = [
@@ -230,8 +228,8 @@ pub fn validate(proposal: &Proposal, scope: &Scope) -> Result<()> {
         } else if change.title.trim().is_empty() || change.body.trim().is_empty() || !change.edits.is_empty() {
             return Err(Error::rejected(format!("New notes require a title and complete body: {}", change.path)));
         }
-        if !KINDS.contains(&change.kind.as_str()) || !AUTHORITIES.contains(&change.authority.as_str()) {
-            return Err(Error::rejected("Invalid memory kind or evidence type."));
+        if !AUTHORITIES.contains(&change.authority.as_str()) {
+            return Err(Error::rejected("Invalid evidence type."));
         }
         if known(&change.path).is_none() && change.sources_from.is_empty() {
             return Err(Error::rejected(format!("A new note must list in sources_from the notes its content comes from: {}", change.path)));
@@ -298,19 +296,16 @@ fn split_note(old: &str) -> NoteParts {
     NoteParts { header, title, body, sources }
 }
 
-fn standard_header(scope: &str, kind: &str, authority: &str) -> String {
-    format!("qmd:\n  metadata:\n    project: {}\n    kind: {}\n    authority: {}", quoted(scope), quoted(kind), quoted(authority))
+fn standard_header(scope: &str, authority: &str) -> String {
+    format!("qmd:\n  metadata:\n    project: {}\n    authority: {}", quoted(scope), quoted(authority))
 }
 
-fn updated_header(old: &str, scope: &str, kind: &str, authority: &str) -> String {
+fn updated_header(old: &str, scope: &str, authority: &str) -> String {
     let mut lines: Vec<String> = old.lines().map(str::to_string).collect();
     if !lines.iter().any(|line| line == "  metadata:") {
-        return standard_header(scope, kind, authority);
+        return standard_header(scope, authority);
     }
     let key_of = |line: &str| line.strip_prefix("    ").and_then(|rest| rest.split_once(':')).map(|(key, _)| key.trim().to_string());
-    if !lines.iter().any(|line| key_of(line).as_deref() == Some("kind")) {
-        lines.push(format!("    kind: {}", quoted(kind)));
-    }
     match lines.iter().position(|line| key_of(line).as_deref() == Some("authority")) {
         Some(index) => lines[index] = format!("    authority: {}", quoted(authority)),
         None => lines.push(format!("    authority: {}", quoted(authority))),
@@ -486,12 +481,12 @@ pub fn render_note(change: &Change, project: &str, old: Option<&str>, added: &[S
             }
             let title = if change.title.trim().is_empty() { parts.title } else { change.title.clone() };
             let header = match &parts.header {
-                Some(existing) => updated_header(existing, scope, &change.kind, &change.authority),
-                None => standard_header(scope, &change.kind, &change.authority),
+                Some(existing) => updated_header(existing, scope, &change.authority),
+                None => standard_header(scope, &change.authority),
             };
             (header, title, body, parts.sources)
         }
-        None => (standard_header(scope, &change.kind, &change.authority), change.title.clone(), without_leading_title(&change.body.replace("\r\n", "\n"), None), Vec::new()),
+        None => (standard_header(scope, &change.authority), change.title.clone(), without_leading_title(&change.body.replace("\r\n", "\n"), None), Vec::new()),
     };
     let header = format!("---\n{header}\n---\n\n");
     sources.extend(added.iter().cloned());
@@ -539,7 +534,6 @@ mod tests {
             changes: vec![Change {
                 path: NOTE.into(),
                 title: "BG 불일치 처리".into(),
-                kind: "decision".into(),
                 authority: "user_decision".into(),
                 body: "## 현재 결정\nTP 로그만 남깁니다.".into(),
                 edits: vec![],
@@ -575,7 +569,7 @@ mod tests {
         render_note(change, "demo", old, &[ADDED.to_string()])
     }
 
-    const OLD_NOTE: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"assistant_report\"\n---\n\n# BG 불일치 처리\n\n## 결정\n\n경고 팝업을 띄웁니다. 장비 화면은 그대로 둡니다.\n\n## 남은 점\n\n로그 위치는 정하지 않았습니다.\n\n## Sources\n- 2026-10-02, user: \"팝업을 띄우십시오\"\n";
+    const OLD_NOTE: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"assistant_report\"\n---\n\n# BG 불일치 처리\n\n## 결정\n\n경고 팝업을 띄웁니다. 장비 화면은 그대로 둡니다.\n\n## 남은 점\n\n로그 위치는 정하지 않았습니다.\n\n## Sources\n- 2026-10-02, user: \"팝업을 띄우십시오\"\n";
 
     /// A cleanup that writes and removes in `projects/demo/` and in the shared folder, and was
     /// given the text of the `editable` notes.
@@ -662,12 +656,11 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_or_an_authority_the_notes_do_not_use_is_rejected() {
-        for (kind, authority) in [("opinion", "user_decision"), ("decision", "user_statement"), ("", "")] {
+    fn an_authority_the_notes_do_not_use_is_rejected() {
+        for authority in ["user_statement", ""] {
             let mut odd = proposal();
-            odd.changes[0].kind = kind.into();
             odd.changes[0].authority = authority.into();
-            assert!(check(&odd, &[OTHER], &[OTHER]).is_err(), "{kind} {authority}");
+            assert!(check(&odd, &[OTHER], &[OTHER]).is_err(), "{authority}");
         }
     }
 
@@ -738,7 +731,7 @@ mod tests {
         ]);
         change.authority = "user_decision".into();
         let rendered = render(&change, Some(OLD_NOTE)).unwrap();
-        let expected = format!("---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"user_decision\"\n---\n\n# BG 불일치 처리\n\n## 결정\n\n경고 팝업 없이 TP 로그만 남깁니다. 장비 화면은 그대로 둡니다.\n\n## 변경 이유\n\n장비 쓰는 사람에게 방해가 됩니다.\n\n## 남은 점\n\n로그 위치는 정하지 않았습니다.\n\n로그 보관 기간도 정하지 않았습니다.\n\n## Sources\n- 2026-10-02, user: \"팝업을 띄우십시오\"\n{ADDED}\n");
+        let expected = format!("---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"user_decision\"\n---\n\n# BG 불일치 처리\n\n## 결정\n\n경고 팝업 없이 TP 로그만 남깁니다. 장비 화면은 그대로 둡니다.\n\n## 변경 이유\n\n장비 쓰는 사람에게 방해가 됩니다.\n\n## 남은 점\n\n로그 위치는 정하지 않았습니다.\n\n로그 보관 기간도 정하지 않았습니다.\n\n## Sources\n- 2026-10-02, user: \"팝업을 띄우십시오\"\n{ADDED}\n");
         assert_eq!(rendered, expected);
     }
 
@@ -827,25 +820,24 @@ mod tests {
     #[test]
     fn editing_keeps_the_existing_header_and_updates_only_the_evidence_kind() {
         let october = OLD_NOTE.replace(
-            "    project: \"demo\"\n    kind: \"decision\"\n    authority: \"assistant_report\"\n",
-            "    project: \"demo\"\n    period: \"2026-10\"\n    kind: \"documentation_decision\"\n    status: \"historical\"\n    authority: \"user_statement\"\n",
+            "    project: \"demo\"\n    authority: \"assistant_report\"\n",
+            "    project: \"demo\"\n    period: \"2026-10\"\n    status: \"historical\"\n    authority: \"user_statement\"\n",
         );
         let mut change = editing(vec![append("남은 점", "보관 기간")]);
-        change.kind = "issue".into();
         change.authority = "mixed_evidence".into();
         let rendered = render(&change, Some(&october)).unwrap();
         assert!(
-            rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    period: \"2026-10\"\n    kind: \"documentation_decision\"\n    status: \"historical\"\n    authority: \"mixed_evidence\"\n---\n\n# BG 불일치 처리\n"),
+            rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    period: \"2026-10\"\n    status: \"historical\"\n    authority: \"mixed_evidence\"\n---\n\n# BG 불일치 처리\n"),
             "{rendered}"
         );
 
         let bare = "# 방침\n\n## 결정\n\n로그만 남깁니다.\n";
         let rendered = render(&editing(vec![append("결정", "보관 기간")]), Some(bare)).unwrap();
-        assert!(rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"user_decision\"\n---\n\n# 방침\n"), "{rendered}");
+        assert!(rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"user_decision\"\n---\n\n# 방침\n"), "{rendered}");
 
         let partial = "---\nqmd:\n  metadata:\n    project: \"demo\"\n---\n\n# 방침\n\n## 결정\n\n로그만 남깁니다.\n";
         let rendered = render(&editing(vec![append("결정", "보관 기간")]), Some(partial)).unwrap();
-        assert!(rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"user_decision\"\n---\n\n# 방침\n"), "{rendered}");
+        assert!(rendered.starts_with("---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"user_decision\"\n---\n\n# 방침\n"), "{rendered}");
     }
 
     #[test]
@@ -915,7 +907,7 @@ mod tests {
         }
 
         // Both forms of an answer read: a path alone, and a path with the lines it takes.
-        let read: Change = serde_json::from_str(r#"{"path": "projects/demo/a.md", "kind": "decision", "authority": "mixed_evidence", "sources_from": ["projects/demo/b.md", {"path": "projects/demo/c.md", "lines": ["- 2026-11-01, user: \"끝난 것부터 말해\""]}]}"#).unwrap();
+        let read: Change = serde_json::from_str(r#"{"path": "projects/demo/a.md", "authority": "mixed_evidence", "sources_from": ["projects/demo/b.md", {"path": "projects/demo/c.md", "lines": ["- 2026-11-01, user: \"끝난 것부터 말해\""]}]}"#).unwrap();
         assert_eq!(read.sources_from, vec![SourceRef::Whole("projects/demo/b.md".into()), SourceRef::Lines { path: "projects/demo/c.md".into(), lines: vec!["- 2026-11-01, user: \"끝난 것부터 말해\"".into()] }]);
     }
 

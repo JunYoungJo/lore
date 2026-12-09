@@ -246,7 +246,6 @@ pub fn schema() -> Value {
                 "properties": {
                     "path": {"type": "string", "description": "A path in the folder being cleaned."},
                     "title": {"type": "string", "description": "New note: the topic and, when there is one, its conclusion. Existing note: empty to keep the title."},
-                    "kind": {"type": "string", "enum": ["decision", "lesson", "issue"], "description": "What the whole note is after this change: a decision, a lesson learned, or an open issue."},
                     "authority": {"type": "string", "enum": ["user_decision", "assistant_report", "mixed_evidence"], "description": "What the whole note rests on after this change: the user's own statements, only assistant or agent statements, or both."},
                     "body": {"type": "string", "description": "New note: the complete Markdown body, without the title line. Existing note: empty."},
                     "edits": edits_schema(),
@@ -260,7 +259,7 @@ pub fn schema() -> Value {
                         "additionalProperties": false
                     }}
                 },
-                "required": ["path", "title", "kind", "authority", "body", "edits", "sources_from"],
+                "required": ["path", "title", "authority", "body", "edits", "sources_from"],
                 "additionalProperties": false
             }},
             "removals": {"type": "array", "description": "Notes to delete.", "items": {
@@ -542,9 +541,9 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
 
-    const BG: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"user_decision\"\n---\n\n# BG 불일치는 로그만 남긴다\n\n## 결정\n\n경고 없이 TP 로그만 남깁니다.\n\n## Sources\n- 2026-10-03, user: \"로그만 남기십시오\"\n";
-    const POPUP: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"assistant_report\"\n---\n\n# 경고 팝업 문구\n\n팝업 문구는 짧게 씁니다.\n\n## Sources\n- 2026-10-04, user: \"문구는 짧게\"\n";
-    const OLD: &str = "---\nqmd:\n  metadata:\n    project: \"old\"\n    kind: \"lesson\"\n    authority: \"mixed_evidence\"\n---\n\n# 큐 잠금\n\n큐는 한 번에 하나만 처리합니다.\n\n## Sources\n- 2026-10-06, agent: \"하나씩 처리\"\n";
+    const BG: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"user_decision\"\n---\n\n# BG 불일치는 로그만 남긴다\n\n## 결정\n\n경고 없이 TP 로그만 남깁니다.\n\n## Sources\n- 2026-10-03, user: \"로그만 남기십시오\"\n";
+    const POPUP: &str = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"assistant_report\"\n---\n\n# 경고 팝업 문구\n\n팝업 문구는 짧게 씁니다.\n\n## Sources\n- 2026-10-04, user: \"문구는 짧게\"\n";
+    const OLD: &str = "---\nqmd:\n  metadata:\n    project: \"old\"\n    authority: \"mixed_evidence\"\n---\n\n# 큐 잠금\n\n큐는 한 번에 하나만 처리합니다.\n\n## Sources\n- 2026-10-06, agent: \"하나씩 처리\"\n";
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -581,7 +580,6 @@ mod tests {
     fn append(path: &str, section: &str, text: &str, sources_from: &[&str]) -> Change {
         Change {
             path: path.into(),
-            kind: "decision".into(),
             authority: "mixed_evidence".into(),
             edits: vec![Edit { op: "append".into(), find: String::new(), section: section.into(), heading: String::new(), text: text.into() }],
             sources_from: sources_from.iter().map(|path| SourceRef::from(*path)).collect(),
@@ -729,7 +727,7 @@ mod tests {
 
     #[test]
     fn a_note_taken_apart_gives_each_piece_only_the_source_lines_named_for_it() {
-        let ticket = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"issue\"\n    authority: \"mixed_evidence\"\n---\n\n# ISSUE-88\n\n지적과 미해결이 섞인 노트\n\n## Sources\n- 2026-11-01, user: \"끝난 것부터 말해\"\n- 2026-11-01, agent: \"4GB 미만에서는 실행하지 않았습니다\"\n";
+        let ticket = "---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"mixed_evidence\"\n---\n\n# ISSUE-88\n\n지적과 미해결이 섞인 노트\n\n## Sources\n- 2026-11-01, user: \"끝난 것부터 말해\"\n- 2026-11-01, agent: \"4GB 미만에서는 실행하지 않았습니다\"\n";
         let fixture = Fixture::new(&[("projects/demo/bg.md", BG), ("projects/demo/issue-88.md", ticket)]);
         let lines = |lines: &[&str]| vec![SourceRef::Lines { path: "projects/demo/issue-88.md".into(), lines: lines.iter().map(|line| line.to_string()).collect() }];
         let proposal = Proposal {
@@ -755,13 +753,12 @@ mod tests {
         assert!(model.asked(1)["previous_failure"].as_str().unwrap().contains("no source line that reads exactly \"3\""));
     }
 
-    const RULE: &str = "---\nqmd:\n  metadata:\n    project: \"common\"\n    kind: \"lesson\"\n    authority: \"user_decision\"\n---\n\n# 보고 방식\n\n## 규칙\n\n확인한 것만 보고합니다.\n\n## Sources\n- 2026-10-05, user: \"확인한 것만\"\n";
+    const RULE: &str = "---\nqmd:\n  metadata:\n    project: \"common\"\n    authority: \"user_decision\"\n---\n\n# 보고 방식\n\n## 규칙\n\n확인한 것만 보고합니다.\n\n## Sources\n- 2026-10-05, user: \"확인한 것만\"\n";
 
     fn shared_note(path: &str, sources_from: &[&str]) -> Change {
         Change {
             path: path.into(),
             title: "상태를 물으면 상태부터 답한다".into(),
-            kind: "lesson".into(),
             authority: "user_decision".into(),
             body: "원인 조사를 이어 가지 않고 진행 정도부터 답합니다. demo 프로젝트의 작업에서 나온 지적입니다.".into(),
             sources_from: sources_from.iter().map(|path| SourceRef::from(*path)).collect(),
@@ -900,7 +897,7 @@ mod tests {
     #[test]
     fn a_rejected_answer_is_asked_again_once_with_the_reason() {
         let fixture = Fixture::new(&[("projects/demo/bg.md", BG), ("projects/demo/popup.md", POPUP)]);
-        let invented = Proposal { summary: "s".into(), changes: vec![Change { path: "projects/demo/new.md".into(), title: "새 노트".into(), kind: "lesson".into(), authority: "mixed_evidence".into(), body: "근거 없는 내용".into(), ..Change::default() }], ..Proposal::default() };
+        let invented = Proposal { summary: "s".into(), changes: vec![Change { path: "projects/demo/new.md".into(), title: "새 노트".into(), authority: "mixed_evidence".into(), body: "근거 없는 내용".into(), ..Change::default() }], ..Proposal::default() };
         let fixed = Proposal { summary: "정리할 것이 없습니다.".into(), ..Proposal::default() };
         let model = Model::answering(vec![invented, fixed]);
         let outcome = tidy(&fixture,&demo(), 100_000, true, &model).unwrap();
@@ -1151,7 +1148,7 @@ mod tests {
         let schema = schema();
         assert_eq!(schema["required"], json!(["summary", "changes", "removals", "moves"]));
         let change = &schema["properties"]["changes"]["items"];
-        assert_eq!(change["required"], json!(["path", "title", "kind", "authority", "body", "edits", "sources_from"]));
+        assert_eq!(change["required"], json!(["path", "title", "authority", "body", "edits", "sources_from"]));
         assert_eq!(schema["properties"]["removals"]["items"]["required"], json!(["path", "reason"]));
         assert_eq!(schema["properties"]["moves"]["items"]["required"], json!(["from", "to"]));
         assert!(change["properties"].get("evidence").is_none() && schema["properties"]["removals"]["items"]["properties"].get("evidence").is_none());

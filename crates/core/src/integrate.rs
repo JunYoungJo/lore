@@ -12,7 +12,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::candidate::{ApplyResult, Candidate, Followup, Kind, NoteAction, NoteResult, Relation, RelationKind, Scope, Speaker};
+use crate::candidate::{ApplyResult, Candidate, Followup, NoteAction, NoteResult, Relation, RelationKind, Scope, Speaker};
 use crate::error::{Error, Result};
 use crate::mark;
 use crate::notes::{self, title_of};
@@ -231,14 +231,6 @@ fn authority(members: &[&Candidate], old: Option<&str>) -> String {
     }
 }
 
-fn kind(members: &[&Candidate]) -> &'static str {
-    if members.iter().all(|candidate| candidate.kind == Kind::Lesson) {
-        "lesson"
-    } else {
-        "decision"
-    }
-}
-
 /// The passages of `note` an answer quotes. Each must be in the note word for word.
 fn passages(quotes: &[String], note: &str, path: &str) -> Result<Vec<String>> {
     let quotes: Vec<String> = quotes.iter().map(|quote| quote.replace("\r\n", "\n").trim().to_string()).filter(|quote| !quote.is_empty()).collect();
@@ -376,7 +368,6 @@ pub fn plan(project: &str, candidates: &[Candidate], notes: &BTreeMap<String, St
         let note = Change {
             path: change.path.clone(),
             title: change.title.clone(),
-            kind: kind(&basis).to_string(),
             authority: authority(&basis, old),
             body: change.body.clone(),
             edits: change.edits.clone(),
@@ -501,7 +492,7 @@ pub fn undo(knowledge_root: &Path, plan: &Plan) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::candidate::{Quote, Relation, State};
+    use crate::candidate::{Kind, Quote, Relation, State};
     use crate::transcript::Provider;
     use std::cell::RefCell;
 
@@ -516,7 +507,7 @@ mod tests {
             session_id: "s".into(),
             provider: Provider::Claude,
             project: "demo".into(),
-            kind: Kind::Decision,
+            kind: Kind::Rule,
             text: text.into(),
             mark: "3fa9c2".into(),
             scope: Scope::Project,
@@ -538,7 +529,7 @@ mod tests {
 
     fn notes() -> BTreeMap<String, String> {
         BTreeMap::from([
-            ("projects/demo/alerts.md".to_string(), "---\nqmd:\n  metadata:\n    project: \"demo\"\n    kind: \"decision\"\n    authority: \"assistant_report\"\n---\n\n# Alerts\n\nEvery finished job raises a desktop alert.\n\n## Sources\n- 2026-10-02, agent: \"raise alerts\"\n".to_string()),
+            ("projects/demo/alerts.md".to_string(), "---\nqmd:\n  metadata:\n    project: \"demo\"\n    authority: \"assistant_report\"\n---\n\n# Alerts\n\nEvery finished job raises a desktop alert.\n\n## Sources\n- 2026-10-02, agent: \"raise alerts\"\n".to_string()),
             ("projects/demo/export.md".to_string(), "# CSV export\n\nThe export pages through rows.\n".to_string()),
             ("common/style.md".to_string(), "# Style\n\nAnswer in short sentences.\n".to_string()),
         ])
@@ -577,7 +568,7 @@ mod tests {
         // The earlier source line stays and the user's words join it, on one line.
         assert!(note.ends_with("## Sources\n- 2026-10-02, agent: \"raise alerts\"\n- 2026-11-17, user: \"no alerts for finished jobs\"\n"));
         // The note rested on the assistant and now also on the user.
-        assert!(note.contains("authority: \"mixed_evidence\"") && note.contains("kind: \"decision\""));
+        assert!(note.contains("authority: \"mixed_evidence\""));
         assert_eq!(plan.result.summary, "Alerts are off for finished jobs.");
         assert_eq!(plan.result.notes, vec![NoteResult { path: "projects/demo/alerts.md".into(), action: NoteAction::Edited, items: vec![NO_ALERT.into()] }]);
         // The plan keeps what the notes it touches said before, and no other note.
@@ -587,15 +578,15 @@ mod tests {
 
     #[test]
     fn new_content_becomes_a_note_in_the_folder_of_its_scope() {
-        let lesson = Candidate { kind: Kind::Lesson, evidence: vec![quote(Speaker::Agent, "paging fixed it")], scope: Scope::Common, ..approved("Loading every row at once times out.") };
+        let fact = Candidate { kind: Kind::Fact, evidence: vec![quote(Speaker::Agent, "paging fixed it")], scope: Scope::Common, ..approved("Loading every row at once times out.") };
         let answer = |path: &str| json!({"summary": "Recorded.", "removals": [], "changes": [{"path": path, "title": "Load rows in pages", "body": "Loading every row at once times out.", "edits": [], "basis": [1]}]});
-        let plan = run(std::slice::from_ref(&lesson), answer("common/paging.md")).unwrap();
+        let plan = run(std::slice::from_ref(&fact), answer("common/paging.md")).unwrap();
         let note = &plan.rendered["common/paging.md"];
-        assert!(note.starts_with("---\nqmd:\n  metadata:\n    project: \"common\"\n    kind: \"lesson\"\n    authority: \"assistant_report\"\n---\n\n# Load rows in pages\n"));
+        assert!(note.starts_with("---\nqmd:\n  metadata:\n    project: \"common\"\n    authority: \"assistant_report\"\n---\n\n# Load rows in pages\n"));
         assert!(note.ends_with("## Sources\n- 2026-11-17, agent: \"paging fixed it\"\n"));
         assert_eq!(plan.result.notes[0].action, NoteAction::Created);
         // A statement for all projects does not become a note of one project, nor the reverse.
-        assert!(run(std::slice::from_ref(&lesson), answer("projects/demo/paging.md")).unwrap_err().message.contains("has scope common"));
+        assert!(run(std::slice::from_ref(&fact), answer("projects/demo/paging.md")).unwrap_err().message.contains("has scope common"));
         assert!(run(&[approved(NO_ALERT)], answer("common/paging.md")).unwrap_err().message.contains("has scope project"));
         assert!(run(&[approved(NO_ALERT)], answer("projects/other/paging.md")).unwrap_err().message.contains("Invalid memory path"));
     }
@@ -768,7 +759,7 @@ mod tests {
         };
         let _ = plan("demo", &candidates, &notes(), Path::new("D:/memory"), Some("the last answer left a statement out"), Path::new("/tmp/a"), &mut ask);
         let prompt = prompts.borrow()[0].clone();
-        assert!(prompt.contains(r#""approved":[{"id":1,"kind":"decision","text":"Finished jobs raise no desktop alert.","said_by":"user","date":"2026-11-17","scope":"common","relation":{"type":"differs","note":"common/style.md"}}]"#));
+        assert!(prompt.contains(r#""approved":[{"id":1,"kind":"rule","text":"Finished jobs raise no desktop alert.","said_by":"user","date":"2026-11-17","scope":"common","relation":{"type":"differs","note":"common/style.md"}}]"#));
         assert!(prompt.contains(r#""memory_folder":"D:/memory""#) && prompt.contains(r#""note_folders":["common/","projects/demo/"]"#));
         assert!(prompt.contains(r#""search_collections":{"common":"common/","project-demo":"projects/demo/"}"#));
         assert!(!prompt.contains("Answer in short sentences.") && !prompt.contains("Every finished job raises a desktop alert."));
@@ -793,7 +784,7 @@ mod tests {
     fn a_proposal_of_the_agent_that_the_user_approved_is_the_agents_and_the_user_approval_is_kept_with_it() {
         let proposal = "Leave the cleanup as it is for now.";
         let approved_proposal = Candidate { evidence: vec![quote(Speaker::Agent, proposal), quote(Speaker::User, "알겠어 일단 놔두자.")], ..approved(proposal) };
-        let finding = Candidate { kind: Kind::Lesson, evidence: vec![quote(Speaker::Agent, "Paging fixes the timeout.")], ..approved("Paging fixes the timeout.") };
+        let finding = Candidate { kind: Kind::Fact, evidence: vec![quote(Speaker::Agent, "Paging fixes the timeout.")], ..approved("Paging fixes the timeout.") };
         let prompts = RefCell::new(Vec::new());
         let mut ask = |prompt: &str, _: &Value, _: &Path| {
             prompts.borrow_mut().push(prompt.to_string());

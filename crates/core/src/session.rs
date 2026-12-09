@@ -128,7 +128,7 @@ mod tests {
     }
 
     fn marked(id: &str, text: &str, replaces: Option<&str>) -> String {
-        line(&Entry::Mark(Mark { id: id.into(), kind: Kind::Correction, text: text.into(), by: Speaker::User, said: vec!["Do not delete".into()], scope: Scope::Project, replaces: replaces.map(str::to_string), note: None }))
+        line(&Entry::Mark(Mark { id: id.into(), kind: Kind::Practice, text: text.into(), by: Speaker::User, said: vec!["Do not delete".into()], scope: Scope::Project, replaces: replaces.map(str::to_string), note: None }))
     }
 
     fn job(path: &Path, cursor_line: usize, cursor_hash: &str) -> Job {

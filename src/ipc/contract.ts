@@ -15,7 +15,7 @@ export interface Current {
   applying: boolean;
 }
 
-export type CandidateKind = "decision" | "correction" | "lesson";
+export type CandidateKind = "fact" | "practice" | "rule";
 
 /** Words of the conversation a candidate rests on. The program has checked them against the turn. */
 export interface Quote {

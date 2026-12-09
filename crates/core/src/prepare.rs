@@ -168,8 +168,8 @@ mod tests {
     #[test]
     fn a_mark_becomes_a_candidate_with_whose_it_is_and_the_users_words_found_in_the_session() {
         let marks = vec![
-            (5, mark("a1", Kind::Decision, ALERT, Speaker::User, &["Finished jobs get no desktop alert.", "Later words of the user.", "not said by anyone"])),
-            (7, mark("b2", Kind::Decision, PAGING, Speaker::Agent, &["알겠어", "Worker report: paging fixed the timeout."])),
+            (5, mark("a1", Kind::Rule, ALERT, Speaker::User, &["Finished jobs get no desktop alert.", "Later words of the user.", "not said by anyone"])),
+            (7, mark("b2", Kind::Rule, PAGING, Speaker::Agent, &["알겠어", "Worker report: paging fixed the timeout."])),
         ];
         let offered = run(&session(marks), &BTreeMap::new());
         let (alert, paging) = (&offered[0], &offered[1]);
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn every_mark_is_offered_even_when_a_note_already_says_it() {
-        let marks = vec![(5, mark("a1", Kind::Correction, "Answer in short sentences.", Speaker::User, &["Finished jobs get no desktop alert."])), (5, Mark { scope: Scope::Common, ..mark("b2", Kind::Lesson, PAGING, Speaker::Agent, &[]) })];
+        let marks = vec![(5, mark("a1", Kind::Practice, "Answer in short sentences.", Speaker::User, &["Finished jobs get no desktop alert."])), (5, Mark { scope: Scope::Common, ..mark("b2", Kind::Fact, PAGING, Speaker::Agent, &[]) })];
         let offered = run(&session(marks), &notes());
         assert_eq!(offered.iter().map(|found| (found.mark.as_str(), found.relation.kind, found.scope)).collect::<Vec<_>>(), vec![("a1", RelationKind::New, Scope::Project), ("b2", RelationKind::New, Scope::Common)]);
         assert!(run(&session(Vec::new()), &notes()).is_empty());
@@ -192,8 +192,8 @@ mod tests {
 
     #[test]
     fn a_note_the_session_names_is_taken_once_the_program_finds_the_words_in_it_and_decides_the_folder() {
-        let changes = naming(Change::Updates, "project-demo/alerts.md", &["Every finished job raises a desktop alert."], mark("a1", Kind::Decision, ALERT, Speaker::User, &["Finished jobs get no desktop alert."]));
-        let ends = naming(Change::Retires, "D:\\memory\\common\\style.md", &["Answer in short sentences."], Mark { scope: Scope::Project, ..mark("b2", Kind::Correction, "Answers may be long.", Speaker::User, &["They distract me"]) });
+        let changes = naming(Change::Updates, "project-demo/alerts.md", &["Every finished job raises a desktop alert."], mark("a1", Kind::Rule, ALERT, Speaker::User, &["Finished jobs get no desktop alert."]));
+        let ends = naming(Change::Retires, "D:\\memory\\common\\style.md", &["Answer in short sentences."], Mark { scope: Scope::Project, ..mark("b2", Kind::Practice, "Answers may be long.", Speaker::User, &["They distract me"]) });
         let offered = run(&session(vec![(5, changes), (5, ends)]), &notes());
         let shown: Vec<(RelationKind, &str, &str, Scope)> = offered.iter().map(|found| (found.relation.kind, found.relation.note.as_str(), found.relation.title.as_str(), found.scope)).collect();
         assert_eq!(shown, vec![(RelationKind::Differs, "projects/demo/alerts.md", "Alerts", Scope::Project), (RelationKind::Obsolete, "common/style.md", "Style", Scope::Common)]);
@@ -206,10 +206,10 @@ mod tests {
     #[test]
     fn a_named_note_that_is_not_there_or_lacks_the_words_leaves_the_mark_new_content() {
         let marks = vec![
-            (5, naming(Change::Updates, "projects/demo/alerts.md", &["Jobs raise alerts."], mark("a1", Kind::Decision, ALERT, Speaker::User, &["Finished jobs"]))),
-            (5, naming(Change::Updates, "projects/other/alerts.md", &["Every finished job raises a desktop alert."], mark("b2", Kind::Decision, PAGING, Speaker::User, &["Finished jobs"]))),
-            (5, naming(Change::Retires, "projects/demo/style.md", &["x"], mark("c3", Kind::Lesson, "Pages time out.", Speaker::Agent, &[]))),
-            (5, naming(Change::Updates, "projects/demo/alerts.md", &[" "], mark("d4", Kind::Decision, "No alerts at all.", Speaker::User, &["Finished jobs"]))),
+            (5, naming(Change::Updates, "projects/demo/alerts.md", &["Jobs raise alerts."], mark("a1", Kind::Rule, ALERT, Speaker::User, &["Finished jobs"]))),
+            (5, naming(Change::Updates, "projects/other/alerts.md", &["Every finished job raises a desktop alert."], mark("b2", Kind::Rule, PAGING, Speaker::User, &["Finished jobs"]))),
+            (5, naming(Change::Retires, "projects/demo/style.md", &["x"], mark("c3", Kind::Fact, "Pages time out.", Speaker::Agent, &[]))),
+            (5, naming(Change::Updates, "projects/demo/alerts.md", &[" "], mark("d4", Kind::Rule, "No alerts at all.", Speaker::User, &["Finished jobs"]))),
         ];
         let offered = run(&session(marks), &notes());
         assert!(offered.iter().all(|found| found.relation == Relation::new() && found.scope == Scope::Project), "{offered:?}");

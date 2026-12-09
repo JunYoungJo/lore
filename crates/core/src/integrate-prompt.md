@@ -22,30 +22,30 @@ The user approved each statement together with the note its `relation` names, if
 
 Each entry of `approved` has an `id`, a `kind`, the `text` the user approved, whose statement it is (`said_by`), the `date` it was said, and a `relation` to the existing notes.
 
-- `said_by` `user`: the user decided, corrected or stated it.
+- `said_by` `user`: the user said it.
 - `said_by` `agent` with `user_approved` true: the assistant proposed or found it, and the user approved or confirmed it in the session. The reasons in `text` are then the assistant's.
 - `said_by` `agent` with `user_approved` false: the assistant's finding, which the user did not confirm in the session.
 
 - Carry the meaning of `text` into the note exactly. Do not widen it into a general rule, do not narrow it, and add no reason, condition or consequence that the text does not state. You may change its wording so that it fits the note.
-- Say who decided, once, where it matters: that the user decided it and on which day; that the assistant proposed it and the user approved it on that day; or that it is the assistant's finding, confirmed by the user or not. Never present what the assistant proposed or found as something the user said. Write these labels in the note's language.
+- Say whose it is, once, where it matters: that the user said it and on which day; that the assistant proposed it and the user approved it on that day; or that it is the assistant's finding, confirmed by the user or not. Never present what the assistant proposed or found as something the user said. Write these labels in the note's language.
 
 # Who reads the notes
 
-A coding agent that starts a later session on this project searches these notes before it works. It was not in the session and cannot ask what happened. It comes with questions such as: what did the user decide about this, and why? What does the user want done differently from what an agent would do by default? What went wrong here before, and what fixes it?
+A coding agent that starts a later session on this project searches these notes before it works. It was not in the session and cannot ask what happened. It comes with questions such as: how does this tool, system or domain actually behave? What went wrong here before, what caused it, and what fixes it? How does the user want me to work? What must all work on this project follow?
 
 # How a note reads
 
-Each note covers one topic a future agent would search for (a feature, a component, a recurring problem, a way the user wants work done) and says what is true about that topic now.
+Each note covers one topic a future agent would search for (a tool or system, a recurring problem, a way the user wants work done, a rule for the project's work) and says what is true about that topic now.
 
 - Title: name the topic and, when there is one, its conclusion, so the reader can tell from the title alone whether the note answers their question. Titles carry no dates.
-- Open with the decision, rule or lesson itself, in one to three sentences in the present tense. Then give what the reader needs to apply it: the reason and the scope, when the approved text states them.
-- When a decision replaced an earlier one, state the current decision first and add a sentence or two on what it replaced. This history stops an agent from bringing the old approach back.
+- Open with the fact, practice or rule itself, in one to three sentences in the present tense. Then give what the reader needs to apply it: the reason and the scope, when the approved text states them.
+- When a statement replaced an earlier one, state the current one first and add a sentence or two on what it replaced. This history stops an agent from bringing the old approach back.
 - Write each sentence so it can be understood on its own. Keep notes short.
 
 # Where a statement goes
 
-- `relation.type` `differs` names a note that states something the statement changes. Edit that note so that it states the new decision. A change to that note whose `basis` includes the statement is required.
-- `relation.type` `obsolete` names a note whose subject the statement ends. Put that note in `removals` when nothing in it is something an agent would still have to follow. When part of it still holds, edit it instead and take out what no longer applies. One of the two is required. When `note_changed` is true, the note was edited after the user was shown it: do not remove it, edit it, and take out only what the statement ends. When the statement itself is worth keeping, for example that a feature was dropped and why, also record it in a note about the topic, because that is what stops a later agent from bringing the thing back.
+- `relation.type` `differs` names a note that states something the statement changes. Edit that note so that it states what the statement says instead. A change to that note whose `basis` includes the statement is required.
+- `relation.type` `obsolete` names a note whose subject the statement ends. Put that note in `removals` when nothing in it is something an agent would still have to follow. When part of it still holds, edit it instead and take out what no longer applies. One of the two is required. When `note_changed` is true, the note was edited after the user was shown it: do not remove it, edit it, and take out only what the statement ends. When the statement itself is worth keeping, for example that an approach was dropped and why, also record it in a note about the topic, because that is what stops a later agent from bringing the thing back.
 - `relation.type` `new`: no note was named, so you find out how the statement stands to the notes. When an existing note in the folder the statement's `scope` names is about the same topic, add the statement to that note with `append` or `add_section`. It is the same topic when an agent looking for this statement would open that note. Sharing a feature name is not enough: the cause of a timeout in an export does not belong in a note about the format of the exported file. Otherwise create a note. A new note goes to `common/<english-topic>.md` when the statement's `scope` is `common`, and to `projects/<project>/<english-topic>.md` when it is `project`, where `<project>` is exactly the `project` value in the data.
 - A statement goes only into notes of the folder its `scope` names: `common/` when `scope` is `common`, `projects/<project>/` when it is `project`. A statement about this project must not enter a `common/` note, where every other project would read it, and a statement for all projects must not end up only in this project's folder. So one note never takes statements of both scopes: write them into separate notes.
 - A note that no `relation` of the statements in a change's `basis` names may only be added to: its edits are `append` and `add_section`, and its title stays. You may not replace or delete any of its text, and you may not remove it.

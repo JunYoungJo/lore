@@ -94,6 +94,18 @@ pub fn has_collection(config_text: &str, name: &str) -> bool {
     config_text.lines().any(|line| line.trim_end() == wanted)
 }
 
+/// The description qmd shows for a whole collection: its context for the path prefix "".
+fn collection_context(config_text: &str, name: &str) -> Option<String> {
+    let wanted = format!("  {name}:");
+    let block = section_lines(config_text, "collections").skip_while(|line| line.trim_end() != wanted).skip(1).take_while(|line| line.starts_with("    ") || line.trim().is_empty());
+    let value = block.skip_while(|line| line.trim_end() != "    context:").skip(1).take_while(|line| line.starts_with("      ")).find_map(|line| line.trim().strip_prefix("\"\":").or_else(|| line.trim().strip_prefix("'':")))?;
+    let value = value.trim();
+    Some(match value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        Some(single) => single.replace("''", "'"),
+        None => unquoted(value).to_string(),
+    })
+}
+
 impl Qmd {
     pub fn new(settings: &Settings, workdir: &Path, limit: Limit) -> Self {
         Self {
@@ -128,7 +140,7 @@ impl Qmd {
     // shared Markdown tree rather than copying another PC's absolute paths.
     pub fn ensure_index(&self, root: &Path) -> Result<()> {
         std::fs::create_dir_all(root.join("common"))?;
-        self.ensure_named_collection("common", &root.join("common"), "Decisions and lessons that apply across projects.")?;
+        self.ensure_named_collection("common", &root.join("common"), "Facts, practices and rules that apply to every project.")?;
         let projects = root.join("projects");
         let entries = match std::fs::read_dir(projects) {
             Ok(entries) => entries,
@@ -175,16 +187,21 @@ impl Qmd {
 
     pub fn ensure_collection(&self, project: &str, folder: &Path) -> Result<()> {
         let name = collection_name(project);
-        let description = format!("Decisions, lessons and open issues of the {project} project. Each note says whether a statement is the user's decision or an agent's report.");
+        let description = format!("Facts, practices and rules of the {project} project. Each note says whether a statement is the user's words or an agent's report.");
         self.ensure_named_collection(&name, folder, &description)
     }
 
+    /// Search results show this description to agents, so a collection already registered gets a changed one too.
     fn ensure_named_collection(&self, name: &str, folder: &Path, description: &str) -> Result<()> {
-        if has_collection(&self.configured_collections()?, name) {
-            return Ok(());
+        let config = self.configured_collections()?;
+        if has_collection(&config, name) {
+            if collection_context(&config, name).as_deref() == Some(description) {
+                return Ok(());
+            }
+        } else {
+            let folder = folder.to_string_lossy().replace('\\', "/");
+            self.run(&["collection", "add", &folder, "--name", name, "--mask", "**/*.md"], self.limit.as_ref())?;
         }
-        let folder = folder.to_string_lossy().replace('\\', "/");
-        self.run(&["collection", "add", &folder, "--name", name, "--mask", "**/*.md"], self.limit.as_ref())?;
         self.run(&["context", "add", &format!("qmd://{name}"), description], &|| CONTEXT_LIMIT)?;
         Ok(())
     }
@@ -217,6 +234,16 @@ mod tests {
     }
 
     #[test]
+    fn a_collections_description_is_read_from_its_own_entry_only() {
+        assert_eq!(collection_context(CONFIG, "common").as_deref(), Some("공통"));
+        assert_eq!(collection_context(CONFIG, "project-demo"), None);
+        assert_eq!(collection_context(CONFIG, "project-other"), None);
+        let quoted = "collections:\n  a:\n    path: x\n    context:\n      \"\": 'It''s the user''s: words'\n      sub: other\n  b:\n    context:\n      \"\": \"B notes\"\n";
+        assert_eq!(collection_context(quoted, "a").as_deref(), Some("It's the user's: words"));
+        assert_eq!(collection_context(quoted, "b").as_deref(), Some("B notes"));
+    }
+
+    #[test]
     fn changing_the_embedding_model_keeps_every_other_line() {
         let changed = with_embed_model(CONFIG, GEMMA_EMBED);
         assert_eq!(embed_model(&changed).as_deref(), Some(GEMMA_EMBED));
@@ -246,6 +273,9 @@ if [ "$1:$2" = 'collection:add' ]; then
   mkdir -p "$QMD_CONFIG_DIR"
   printf '  %s:\n    path: %s\n' "$5" "$3" >> "$QMD_CONFIG_DIR/index.yml"
 fi
+if [ "$1:$2" = 'context:add' ]; then
+  printf '    context:\n      "": %s\n' "$4" >> "$QMD_CONFIG_DIR/index.yml"
+fi
 "#).unwrap();
         let qmd = Qmd {
             command: vec!["/bin/sh".into(), script.to_string_lossy().to_string(), log.to_string_lossy().to_string()],
@@ -255,8 +285,16 @@ fi
         qmd.ensure_index(&root).unwrap();
         qmd.ensure_index(&root).unwrap();
         qmd.refresh().unwrap();
-        let calls = std::fs::read_to_string(log).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(calls.matches("collection add").count(), 2);
+        assert_eq!(calls.matches("context add").count(), 2);
+        // A collection whose description is worded differently gets the current one, and is not added again.
+        let config = qmd.config_path();
+        let earlier = std::fs::read_to_string(&config).unwrap().replace("Facts, practices and rules that apply to every project.", "Decisions and lessons that apply across projects.");
+        std::fs::write(&config, earlier).unwrap();
+        qmd.ensure_index(&root).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!((calls.matches("collection add").count(), calls.matches("context add qmd://common").count()), (2, 2));
         assert!(calls.contains("--name common") && calls.contains("--name project-demo"));
         assert!(calls.contains("--index index update") && calls.contains("--index index embed"));
         assert!(calls.lines().all(|line| line.starts_with(qmd.config_dir.to_str().unwrap())));

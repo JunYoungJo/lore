@@ -21,22 +21,22 @@ const KEPT_SECS: i64 = 30 * 24 * 3600;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// Something the user decided.
-    Decision,
-    /// The user rejected or redirected how the agent worked.
-    Correction,
-    /// A cause or a way of working that was not obvious.
-    Lesson,
+    /// How a tool, platform, machine, server, external system or the domain actually behaves.
+    Fact,
+    /// How the user wants the agent to work with them and on their machine.
+    Practice,
+    /// What all work on the project must follow, not one feature only.
+    Rule,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Decision, Kind::Correction, Kind::Lesson];
+    pub const ALL: [Kind; 3] = [Kind::Fact, Kind::Practice, Kind::Rule];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Decision => "decision",
-            Self::Correction => "correction",
-            Self::Lesson => "lesson",
+            Self::Fact => "fact",
+            Self::Practice => "practice",
+            Self::Rule => "rule",
         }
     }
 
@@ -342,7 +342,7 @@ fn candidate_from_row(row: &Row) -> rusqlite::Result<Candidate> {
         session_id: row.get("session_id")?,
         provider: Provider::parse(&provider).unwrap_or(Provider::Claude),
         project: row.get("project")?,
-        kind: Kind::parse(&kind).unwrap_or(Kind::Decision),
+        kind: Kind::parse(&kind).unwrap_or(Kind::Fact),
         text: row.get("text")?,
         mark: row.get("source")?,
         scope: from_word(&scope, Scope::Project),
@@ -716,7 +716,7 @@ mod tests {
 
     fn found(text: &str) -> Found {
         Found {
-            kind: Kind::Decision,
+            kind: Kind::Rule,
             text: text.into(),
             mark: format!("m-{text}"),
             scope: Scope::Project,

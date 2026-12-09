@@ -2019,19 +2019,19 @@ svg.kind-deleted {
   text-align: center;
 }
 
-.badge.cand-kind.decision {
+.badge.cand-kind.rule {
   background: var(--accent-soft);
   color: var(--accent);
 }
 
-.badge.cand-kind.correction {
+.badge.cand-kind.practice {
   background: var(--warn-soft);
   color: var(--warn);
 }
 
-.badge.cand-kind.lesson {
-  background: var(--lesson-soft);
-  color: var(--lesson);
+.badge.cand-kind.fact {
+  background: var(--fact-soft);
+  color: var(--fact);
 }
 
 .cand-tabs {

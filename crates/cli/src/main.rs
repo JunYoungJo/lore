@@ -21,9 +21,9 @@ const USAGE: &str = "lore-cli - Lore's command line: marks from coding sessions,
 Usage: lore-cli <command>
 
 In a coding session (agents):
-  mark <decision|correction|lesson> \"<sentences>\" --by <user|agent> [options]
-                                  Mark what the user decided or corrected, or a lesson you verified,
-                                  for the user to review. Details and examples: lore-cli mark --help
+  mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options]
+                                  Mark a fact, practice or rule for the user to review.
+                                  Details and examples: lore-cli mark --help
   mark cancel <id>                Withdraw a mark made earlier in this session
   project                         Print this repository's memory project ID; its notes are the qmd
                                   collection project-<ID>, and notes for every project are in common

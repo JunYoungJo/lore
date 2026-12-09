@@ -4,9 +4,9 @@
 
 # Lore — Project Memory for Coding Agents
 
-**Keep the decisions. Remember the reasons.**
+**Keep what the code can’t tell your AI.**
 
-A desktop app for keeping decisions, reasons, and lessons from Claude Code and Codex.<br />
+A desktop app that keeps, for Claude Code and Codex, how your tools behave, how you want to work, and the rules your project follows.<br />
 Approve what is worth keeping, follow the sources, and carry the same Markdown memory between tools and PCs.
 
 [Downloads](https://github.com/JunYoungJo/lore/releases) · [Get started](#getting-started) · [Sync across PCs](#sync-across-pcs) · [Documentation](#documentation) · [한국어](README.ko.md)
@@ -26,17 +26,17 @@ Approve what is worth keeping, follow the sources, and carry the same Markdown m
 
 ## Why Lore?
 
-“Why did we choose this?” often takes longer to answer than “What does the code do?” A new coding session may have the files but miss the rejected approach, the constraint behind a decision, or the reason yesterday's plan changed.
+A new coding session can read the code, but not what the code doesn't say: that the build server has no internet access, that you want to be asked before files are deleted, that every change must work on both Windows and macOS. Without that, each session learns it again or gets it wrong.
 
 Lore is built for developers who work across coding tools, long-running projects, or multiple PCs. It preserves that context as topic-based notes, with the words they rest on and Git history alongside them.
 
-- **You decide what is remembered** — The session you work in marks candidates as they come up: decisions you made, corrections to how the agent works, and lessons the work established, each saying whether it is yours or the agent's proposal or finding. Lore lists them, each with the words of yours it rests on. Only what you approve reaches the notes.
+- **You decide what is remembered** — The session you work in marks candidates as it learns them: facts about how tools, systems and the domain behave, practices for how you want the agent to work, and rules all work on the project must follow, each saying whether it is your words or the agent's finding or proposal. What only one feature needs, what the product is, and how the work is going are not kept. Lore lists them, each with the words of yours it rests on. Only what you approve reaches the notes.
 - **Memory you can inspect** — A note carries the quotations it was built from, with who said them and when. A candidate that changes or ends an existing note shows that note's own passages before you approve it.
 - **Continuity across tools and PCs** — Claude Code and Codex can search the same notes through qmd MCP. Git carries the notes and their evidence between PCs; diverged histories have a separate comparison, decision, and final-preview workflow.
 
 ## Features
 
-- **Capture as you work** — A prompt hook tells Claude Code and Codex sessions how to mark what is to be remembered the moment it happens, how to name the note a mark changes or ends, and how to replace or withdraw a mark later in the session. Hooks at session end and before compaction queue the session, and the tray app reads its marks in the background, resuming from where it stopped. Nothing is looked for in the conversation afterwards.
+- **Capture as you work** — Lore's section of the agent's instructions tells Claude Code and Codex sessions what is kept, so they mark it when they learn it; the mark command explains how to name the note a mark changes or ends, and how to replace or withdraw a mark later in the session. A prompt hook reminds each prompt that memory is on. Hooks at session end and before compaction queue the session, and the tray app reads its marks in the background, resuming from where it stopped. Nothing is looked for in the conversation afterwards.
 - **Candidates, not diffs** — The Candidates window lists one statement per row, grouped by session. Go through them one at a time, reword if needed, then approve, discard or leave for later, and apply your decisions at once.
 - **Notes organized by topic** — The recording model writes what you approved into project and shared notes: new notes, additions, and the edit or removal of a note you were shown. When what you approved contradicts or ends a note you were not shown, that note stays as it is and the change comes back to you as a new candidate. The program rejects any change that does not rest on an approved candidate.
 - **Wait or approve automatically** — A candidate you have not looked at waits. Optionally it is approved as it stands after a number of days you set.
@@ -52,7 +52,7 @@ Lore is built for developers who work across coding tools, long-running projects
 - **Signed app updates** — Check at startup, from the tray menu, or under **Settings → App updates**. Inspect the release notes and choose **Install & restart**. Recording, sync, review, and setup work must finish before installation.
 
 <p align="center">
-  <img src="docs/screenshots/onboarding.png" alt="Lore first-run introduction with an interactive example of remembering a project decision" width="720" />
+  <img src="docs/screenshots/onboarding.png" alt="Lore first-run introduction with an interactive example of remembering a project rule" width="720" />
 </p>
 
 The first-run introduction. Ongoing repair and removal have a separate integration-management window.
@@ -77,7 +77,7 @@ The first-run introduction. Ongoing repair and removal have a separate integrati
 ## How it works
 
 ```text
-While a session runs, it marks decisions, corrections and lessons: whose each is,
+While a session runs, it marks facts, practices and rules: whose each is,
 and the words of yours it rests on
 Claude Code / Codex session ends or reaches compaction
   → Hook adds the transcript to a local queue
@@ -133,7 +133,7 @@ The build includes `lore-cli` as a sidecar. The app executable is `lore` (`lore.
 4. In preparation, inspect **What will change?** and select **Connect & prepare memory**. Lore prepares search and connects the selected clients through qmd MCP, memory guidance, a memory skill, and session hooks. Existing user instructions and unrelated settings are preserved.
 5. Restart your AI client. In Codex, review and trust Lore's hooks through `/hooks`; check the `qmd` server in `/mcp`. Lore does not grant trust on your behalf.
 6. New indexes use Qwen3-Embedding-0.6B for multilingual search. Existing model choices are preserved; **Manage Lore → Search index** can switch to embeddinggemma-300M and back, rebuilding the index on that PC. The guide shows when preparation is complete.
-7. Start using Lore. For your first memory, make a decision in a normal Git-project session, end the session, approve the candidate Lore lists, and recall it through qmd in a new session. This exercise can happen after setup; configuration readiness is not presented as proof of successful recording and recall.
+7. Start using Lore. For your first memory, tell your AI one rule for your project in a normal Git-project session, end the session, approve the candidate Lore lists, and recall it through qmd in a new session. This exercise can happen after setup; configuration readiness is not presented as proof of successful recording and recall.
 
 Use **Set up later** to save your place. Open **Settings → Connections → Manage connections** for the separate **Manage Lore** window. It shows each client's MCP, guidance, memory skill, and hooks with their current state; memory-folder, index, and tool controls are separate pages. See [Setup and integrations](docs/setup.md) for ownership, platform details, and limitations.
 

@@ -21,35 +21,35 @@ pub const TEXT_LIMIT: usize = 600;
 /// Output wrapped as JSON inside JSON is unwrapped this many times at most.
 const DEPTH: usize = 3;
 
-const USAGE: &str = "Use lore-cli mark <decision|correction|lesson> \"<sentences>\" --by <user|agent> [options], or lore-cli mark cancel <id>. All options: lore-cli mark --help";
+const USAGE: &str = "Use lore-cli mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options], or lore-cli mark cancel <id>. All options: lore-cli mark --help";
 const OPTIONS: [&str; 7] = ["--by", "--said", "--common", "--updates", "--retires", "--quote", "--replaces"];
 const BY: &str = "--by agent for what you found or proposed; --by user for what the user said in this session.";
 
-/// The syntax lives here and not in what the hook adds to each prompt, which only points to it.
+/// The syntax lives here; what is kept is in the Lore section of the agent's instructions.
 pub fn help() -> String {
     format!(
-        "lore-cli mark - mark, for the user's review, what a later session needs from this one
+        "lore-cli mark - mark a fact, practice or rule for the user's review
 
 Usage:
-  lore-cli mark <decision|correction|lesson> \"<sentences>\" --by <user|agent> [options]
+  lore-cli mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options]
   lore-cli mark cancel <id>
 
-Kinds:
-  decision     The user decided something: --by user with --said \"<their words>\".
-               You proposed it and the user approved: --by agent with the approval in --said.
-  correction   The user corrected how you work: --by user with --said.
-  lesson       Something you verified in this session that a later session would get wrong,
-               and that the code, docs and notes do not already say: --by agent.
-  Not marks:   progress, plans, open questions, session summaries, instructions from another agent.
+Kinds (the Lore section of your instructions says what is kept):
+  fact       How a tool, platform, machine, server, external system or the domain behaves.
+  practice   How the user wants you to work with them and on their machine.
+  rule       What all work (code, screens, docs, commits, PRs, releases) must follow,
+             not one feature only.
 
 Sentences: one to three, at most {TEXT_LIMIT} characters, readable without this conversation:
 what holds, the reason if one was given, and where it applies.
 
 Options:
-  --by <user|agent>    Whose it is. user is the person typing in this session.
+  --by <user|agent>    Whose it is: user for what the user said in this session, agent for
+                       what you found or proposed. Another agent's messages are not the user's.
   --said \"<words>\"     The user's words it rests on, copied exactly from one message; repeatable.
-                       Under {quote_min} characters it must be the user's whole message.
-                       Words Lore cannot find in the user's messages are not shown as the user's.
+                       Required with --by user. Under {quote_min} characters it must be the
+                       user's whole message. Words Lore cannot find in the user's messages are
+                       not shown as the user's.
   --common             It applies to every project, not only this one.
   --updates <note>     It changes what this note says (path as qmd lists it).
   --retires <note>     What this note says no longer applies.
@@ -61,8 +61,8 @@ Output: one line, LORE-MARK {{...}}, with the mark's id. Nothing is written now.
 Exit status: 0 the mark was printed; 2 the mark was refused, with the reason on stderr.
 
 Examples:
-  lore-cli mark decision \"Commits in this repository use the personal Git account, not the company one.\" --by user --said \"Use my personal account for commits here, not the company one\"
-  lore-cli mark lesson \"Codex skips a changed hook until the user trusts it, so a new Lore hook does nothing in Codex before that.\" --by agent
+  lore-cli mark fact \"The build server has no internet access, so a build there fails unless its dependencies are already in the local cache.\" --by agent
+  lore-cli mark practice \"Ask before deleting files you did not create in this session, even when they look unused.\" --by user --said \"Ask me before deleting files you didn't make\" --common
   lore-cli mark cancel 3fa9c2",
         quote_min = crate::prepare::QUOTE_MIN
     )
@@ -128,7 +128,7 @@ pub struct Mark {
     pub id: String,
     pub kind: Kind,
     pub text: String,
-    /// Whose it is: the user decided, corrected or stated it, or the agent proposed or found it.
+    /// Whose it is: the user said it, or the agent proposed or found it.
     pub by: Speaker,
     /// The user's words it rests on, as the session copied them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -154,15 +154,8 @@ impl Mark {
         }
         // A refusal is followed to the letter, so it says when the mark should not be made at all
         // rather than how to make it pass.
-        if self.kind == Kind::Correction && self.by == Speaker::Agent {
-            return Some("A correction is a change to how you work that the user asked for, so it carries the user's words in --said. If the user did not say it, it is not a correction: mark a lesson only if you verified it and a later session would get it wrong without it.".into());
-        }
-        if self.said.is_empty() {
-            return match self.kind {
-                Kind::Decision => Some("A decision rests on the user's words: add --said \"<words copied from the user's message>\". If the user did not decide or approve it, it is not a decision.".into()),
-                Kind::Correction => Some("A correction rests on the user's words: add --said \"<words copied from the user's message>\". If the user did not say it, it is not a correction.".into()),
-                Kind::Lesson => None,
-            };
+        if self.by == Speaker::User && self.said.is_empty() {
+            return Some("A mark --by user rests on the user's words: add --said \"<words copied from one of the user's messages>\". If the user did not say it, it is not --by user.".into());
         }
         None
     }
@@ -250,7 +243,7 @@ pub fn from_args(args: &[String], id: String) -> Result<Entry> {
         return Ok(Entry::Cancel(target.to_string()));
     }
     let first = args.first().ok_or_else(usage)?;
-    let kind = Kind::parse(first).ok_or_else(|| Error::permanent(format!("Unknown kind \"{first}\". A mark is decision, correction or lesson, e.g. lore-cli mark lesson \"<sentences>\" --by agent. All options: lore-cli mark --help")))?;
+    let kind = Kind::parse(first).ok_or_else(|| Error::permanent(format!("Unknown kind \"{first}\". A mark is fact, practice or rule; lore-cli mark --help says what each holds.")))?;
     let (mut words, mut by, mut said, mut scope, mut replaces) = (Vec::new(), None, Vec::new(), Scope::Project, None);
     let (mut targets, mut quotes): (Vec<(Change, String)>, Vec<String>) = (Vec::new(), Vec::new());
     let mut rest = args[1..].iter();
@@ -288,7 +281,7 @@ pub fn from_args(args: &[String], id: String) -> Result<Entry> {
     }
     said.retain(|words| !words.is_empty());
     quotes.retain(|words| !words.is_empty());
-    let by = by.ok_or_else(|| Error::permanent("Missing --by. --by user if the user decided, corrected or stated it in this session; --by agent if you found or proposed it."))?;
+    let by = by.ok_or_else(|| Error::permanent(format!("Missing --by. {BY}")))?;
     let note = match (targets.len(), quotes.is_empty()) {
         (0, true) => None,
         (0, false) => return Err(Error::permanent("--quote gives the words of the note named by --updates or --retires; name the note.")),
@@ -348,13 +341,12 @@ pub fn entries_in(output: &Value) -> Vec<Entry> {
 }
 
 /// What the hook adds to each prompt. It goes into every prompt of every session, so it states
-/// only that memory is on and where reading and marking are explained. `cli` is the command that
+/// only that memory is on and points to where what is kept is explained. `cli` is the command that
 /// runs `lore-cli`, quoted for a shell.
 pub fn instruction(cli: &str) -> String {
     format!(
-        "Lore memory is on in this session. Earlier decisions and lessons for this work are searchable with the lore-memory skill. \
-         A decision or correction the user states here is recorded with `{cli} mark`; `{cli} mark --help` lists the options. \
-         Progress, plans and instructions from other agents are not recorded."
+        "Lore memory is on in this session. Earlier notes for this work are searchable with the lore-memory skill, \
+         and `{cli} mark` keeps only what the Lore section of your instructions lists."
     )
 }
 
@@ -387,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_printed_mark_is_read_back_from_plain_and_from_wrapped_output() {
-        let first = Entry::Mark(Mark { by: Speaker::Agent, said: vec!["알겠어 일단 놔두자.".into()], replaces: Some("0a1b2c".into()), ..mark("3fa9c2", Kind::Decision, "No desktop alerts for finished jobs; \"quiet\" was the user's word.") });
+        let first = Entry::Mark(Mark { by: Speaker::Agent, said: vec!["알겠어 일단 놔두자.".into()], replaces: Some("0a1b2c".into()), ..mark("3fa9c2", Kind::Rule, "No desktop alerts for finished jobs; \"quiet\" was the user's word.") });
         let second = Entry::Cancel("0a1b2c".into());
         let printed = format!("{}\nother output\n  {}\n", line(&first), line(&second));
         assert_eq!(entries_in(&json!(printed)), vec![first.clone(), second.clone()]);
@@ -402,79 +394,87 @@ mod tests {
         assert!(entries_in(&json!("Run LORE-MARK later")).is_empty());
         assert!(entries_in(&json!("LORE-MARK not json")).is_empty());
         assert!(entries_in(&json!("LORE-MARK {\"mark\":{\"id\":\"a\",\"kind\":\"rumour\",\"text\":\"x\",\"by\":\"user\"}}")).is_empty());
-        assert!(entries_in(&json!("LORE-MARK {\"mark\":{\"id\":\"a\",\"kind\":\"lesson\",\"text\":\"  \",\"by\":\"user\"}}")).is_empty());
+        assert!(entries_in(&json!("LORE-MARK {\"mark\":{\"id\":\"a\",\"kind\":\"fact\",\"text\":\"  \",\"by\":\"user\"}}")).is_empty());
         assert!(entries_in(&json!("LORE-MARK {\"cancel\":\" \"}")).is_empty());
         // A mark without an id or without whose it is cannot be replaced or attributed.
-        assert!(entries_in(&json!("LORE-MARK {\"kind\":\"lesson\",\"text\":\"Pages time out.\"}")).is_empty());
-        assert!(entries_in(&json!("LORE-MARK {\"mark\":{\"id\":\"a\",\"kind\":\"lesson\",\"text\":\"Pages time out.\"}}")).is_empty());
-        let once = line(&Entry::Mark(mark("a", Kind::Correction, "Ask before deleting.")));
+        assert!(entries_in(&json!("LORE-MARK {\"kind\":\"fact\",\"text\":\"Pages time out.\"}")).is_empty());
+        assert!(entries_in(&json!("LORE-MARK {\"mark\":{\"id\":\"a\",\"kind\":\"fact\",\"text\":\"Pages time out.\"}}")).is_empty());
+        // Marks of an earlier version, made under other criteria, are not read.
+        for old in ["decision", "correction", "lesson"] {
+            assert!(entries_in(&json!(format!("LORE-MARK {{\"mark\":{{\"id\":\"a\",\"kind\":\"{old}\",\"text\":\"No alerts.\",\"by\":\"user\",\"said\":[\"no alerts\"]}}}}"))).is_empty(), "{old}");
+        }
+        let once = line(&Entry::Mark(mark("a", Kind::Practice, "Ask before deleting.")));
         assert_eq!(entries_in(&json!(format!("{once}\n{once}"))).len(), 1);
     }
 
     #[test]
     fn the_command_line_becomes_a_mark_with_whose_it_is_and_the_users_words() {
-        let entry = from_args(&args(&["decision", "Finished jobs raise no desktop alert.", "--by", "agent", "--said", " 알겠어 일단 놔두자. ", "--said", "", "--common", "--replaces", "0a1b2c"]), "3fa9c2".into()).unwrap();
-        let expected = Mark { by: Speaker::Agent, said: vec!["알겠어 일단 놔두자.".into()], scope: Scope::Common, replaces: Some("0a1b2c".into()), ..mark("3fa9c2", Kind::Decision, "Finished jobs raise no desktop alert.") };
+        let entry = from_args(&args(&["rule", "Finished jobs raise no desktop alert.", "--by", "agent", "--said", " 알겠어 일단 놔두자. ", "--said", "", "--common", "--replaces", "0a1b2c"]), "3fa9c2".into()).unwrap();
+        let expected = Mark { by: Speaker::Agent, said: vec!["알겠어 일단 놔두자.".into()], scope: Scope::Common, replaces: Some("0a1b2c".into()), ..mark("3fa9c2", Kind::Rule, "Finished jobs raise no desktop alert.") };
         assert_eq!(entry, Entry::Mark(expected));
-        // A sentence given as several words is joined; a lesson of the agent needs none of the user's words.
-        let lesson = from_args(&args(&["lesson", "Paging", "fixes", "the", "timeout.", "--by", "agent"]), "b".into()).unwrap();
-        assert_eq!(lesson, Entry::Mark(Mark { by: Speaker::Agent, said: Vec::new(), ..mark("b", Kind::Lesson, "Paging fixes the timeout.") }));
+        // A sentence given as several words is joined; what the agent found needs none of the user's words.
+        let fact = from_args(&args(&["fact", "Paging", "fixes", "the", "timeout.", "--by", "agent"]), "b".into()).unwrap();
+        assert_eq!(fact, Entry::Mark(Mark { by: Speaker::Agent, said: Vec::new(), ..mark("b", Kind::Fact, "Paging fixes the timeout.") }));
         assert_eq!(from_args(&args(&["cancel", " 3fa9c2 "]), "c".into()).unwrap(), Entry::Cancel("3fa9c2".into()));
     }
 
     #[test]
     fn a_mark_names_the_note_it_changes_or_ends_with_the_words_of_it() {
-        let updates = from_args(&args(&["decision", "No alerts.", "--by", "user", "--said", "no alerts", "--updates", "project-demo/alerts.md", "--quote", " Every job alerts. ", "--quote", "Alerts are on."]), "a".into()).unwrap();
+        let updates = from_args(&args(&["rule", "No alerts.", "--by", "user", "--said", "no alerts", "--updates", "project-demo/alerts.md", "--quote", " Every job alerts. ", "--quote", "Alerts are on."]), "a".into()).unwrap();
         let target = Target { change: Change::Updates, path: "project-demo/alerts.md".into(), quotes: vec!["Every job alerts.".into(), "Alerts are on.".into()] };
-        assert_eq!(updates, Entry::Mark(Mark { note: Some(target.clone()), ..mark("a", Kind::Decision, "No alerts.") }));
-        let retires = from_args(&args(&["decision", "The export is gone.", "--by", "user", "--said", "no alerts", "--retires", "projects/demo/export.md", "--quote", "The export pages."]), "b".into()).unwrap();
+        assert_eq!(updates, Entry::Mark(Mark { note: Some(target.clone()), ..mark("a", Kind::Rule, "No alerts.") }));
+        let retires = from_args(&args(&["rule", "The export is gone.", "--by", "user", "--said", "no alerts", "--retires", "projects/demo/export.md", "--quote", "The export pages."]), "b".into()).unwrap();
         let Entry::Mark(retired) = &retires else { panic!("expected a mark") };
         assert_eq!(retired.note.as_ref().map(|note| note.change), Some(Change::Retires));
         // The printed line carries the note, and is read back as it was printed.
         assert_eq!(entries_in(&json!(line(&updates))), vec![updates]);
         let refused = |words: &[&str]| from_args(&args(words), "a".into()).unwrap_err().message;
-        assert!(refused(&["decision", "x", "--by", "user", "--said", "no alerts", "--updates", "a.md"]).contains("--quote"));
-        assert!(refused(&["decision", "x", "--by", "user", "--said", "no alerts", "--quote", "y"]).contains("name the note"));
-        assert!(refused(&["decision", "x", "--by", "user", "--said", "no alerts", "--updates", "a.md", "--retires", "b.md", "--quote", "y"]).contains("one note"));
+        assert!(refused(&["rule", "x", "--by", "user", "--said", "no alerts", "--updates", "a.md"]).contains("--quote"));
+        assert!(refused(&["rule", "x", "--by", "user", "--said", "no alerts", "--quote", "y"]).contains("name the note"));
+        assert!(refused(&["rule", "x", "--by", "user", "--said", "no alerts", "--updates", "a.md", "--retires", "b.md", "--quote", "y"]).contains("one note"));
     }
 
     #[test]
     fn a_mark_that_cannot_be_kept_as_given_is_refused_with_what_was_given_and_what_to_change() {
         let refused = |words: &[&str]| from_args(&args(words), "a".into()).unwrap_err().message;
-        assert!(refused(&["decision", "No alerts.", "--said", "no alerts"]).starts_with("Missing --by."));
-        assert!(refused(&["decision", "No alerts.", "--by", "assistant", "--said", "x"]).starts_with("--by \"assistant\" is not user or agent."));
-        assert!(refused(&["decision", "No alerts.", "--by"]).starts_with("Missing value after --by."));
-        assert!(refused(&["lesson", "Pages.", "--by", "agent", "--said"]).starts_with("Missing value after --said."));
-        assert!(refused(&["lesson", "Pages.", "--by", "agent", "--replaces", " "]).starts_with("Missing value after --replaces."));
-        assert!(refused(&["lesson", "Pages.", "--by", "agent", "--updates", ""]).starts_with("Missing value after --updates."));
-        assert!(refused(&["lesson", &"word ".repeat(200), "--by", "agent"]).contains("at most 600 characters; this one has 999."));
-        assert!(refused(&["lesson", "--by", "agent"]).contains("no sentence"));
+        assert!(refused(&["rule", "No alerts.", "--said", "no alerts"]).starts_with("Missing --by."));
+        assert!(refused(&["rule", "No alerts.", "--by", "assistant", "--said", "x"]).starts_with("--by \"assistant\" is not user or agent."));
+        assert!(refused(&["rule", "No alerts.", "--by"]).starts_with("Missing value after --by."));
+        assert!(refused(&["fact", "Pages.", "--by", "agent", "--said"]).starts_with("Missing value after --said."));
+        assert!(refused(&["fact", "Pages.", "--by", "agent", "--replaces", " "]).starts_with("Missing value after --replaces."));
+        assert!(refused(&["fact", "Pages.", "--by", "agent", "--updates", ""]).starts_with("Missing value after --updates."));
+        assert!(refused(&["fact", &"word ".repeat(200), "--by", "agent"]).contains("at most 600 characters; this one has 999."));
+        assert!(refused(&["fact", "--by", "agent"]).contains("no sentence"));
         assert!(refused(&["note", "x", "--by", "user"]).starts_with("Unknown kind \"note\"."));
+        // A session that still has the guidance of an earlier version is told the kinds there are now.
+        let old = refused(&["decision", "No alerts.", "--by", "user", "--said", "no alerts"]);
+        assert!(old.starts_with("Unknown kind \"decision\".") && old.contains("fact, practice or rule"), "{old}");
         for words in [&[][..], &["cancel"][..], &["cancel", "a", "b"][..]] {
             assert!(refused(words).contains("lore-cli mark cancel <id>"), "{words:?}");
         }
     }
 
     #[test]
-    fn a_mark_the_user_did_not_make_is_refused_without_saying_how_to_pass_it_off_as_theirs() {
-        let refused = |words: &[&str]| from_args(&args(words), "a".into()).unwrap_err().message;
-        let correction = refused(&["correction", "Ask first.", "--by", "agent", "--said", "ask me"]);
-        assert!(correction.contains("If the user did not say it, it is not a correction"), "{correction}");
-        assert!(!correction.contains("use --by user"), "{correction}");
-        assert!(refused(&["correction", "Ask first.", "--by", "user"]).contains("If the user did not say it, it is not a correction"));
-        let decision = refused(&["decision", "No alerts.", "--by", "user"]);
-        assert!(decision.contains("add --said") && decision.contains("If the user did not decide or approve it, it is not a decision"), "{decision}");
+    fn a_mark_of_the_user_needs_their_words_whatever_its_kind() {
+        let given = |words: &[&str]| from_args(&args(words), "a".into());
+        for kind in Kind::ALL {
+            let refused = given(&[kind.as_str(), "Ask first.", "--by", "user"]).unwrap_err().message;
+            assert!(refused.contains("add --said") && refused.contains("If the user did not say it, it is not --by user."), "{refused}");
+            assert!(given(&[kind.as_str(), "Ask first.", "--by", "agent"]).is_ok(), "{}", kind.as_str());
+        }
+        // What the agent proposed may carry the user's approval.
+        assert!(given(&["practice", "Ask first.", "--by", "agent", "--said", "ask me"]).is_ok());
     }
 
     #[test]
     fn an_unknown_option_lists_the_options_and_names_the_one_a_typo_was_meant_to_be() {
         let refused = |words: &[&str]| from_args(&args(words), "a".into()).unwrap_err().message;
         let listed = "Options: --by, --said, --common, --updates, --retires, --quote, --replaces (lore-cli mark --help).";
-        assert_eq!(refused(&["lesson", "Pages.", "--by", "agent", "--why", "x"]), format!("Unknown option --why. {listed}"));
-        assert_eq!(refused(&["lesson", "Pages.", "--by", "agent", "--sayd", "x"]), format!("Unknown option --sayd. Did you mean --said? {listed}"));
-        assert_eq!(refused(&["lesson", "Pages.", "--by", "agent", "--update", "a.md"]), format!("Unknown option --update. Did you mean --updates? {listed}"));
-        assert_eq!(refused(&["lesson", "Pages.", "--by", "agent", "--qoute", "x"]), format!("Unknown option --qoute. Did you mean --quote? {listed}"));
-        assert_eq!(refused(&["lesson", "Pages.", "--by", "agent", "--help-me"]), format!("Unknown option --help-me. {listed}"));
+        assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--why", "x"]), format!("Unknown option --why. {listed}"));
+        assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--sayd", "x"]), format!("Unknown option --sayd. Did you mean --said? {listed}"));
+        assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--update", "a.md"]), format!("Unknown option --update. Did you mean --updates? {listed}"));
+        assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--qoute", "x"]), format!("Unknown option --qoute. Did you mean --quote? {listed}"));
+        assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--help-me"]), format!("Unknown option --help-me. {listed}"));
     }
 
     #[test]
@@ -490,13 +490,13 @@ mod tests {
         assert!(text.contains(&format!("at most {TEXT_LIMIT} characters")));
         assert!(text.contains(&format!("Under {} characters", crate::prepare::QUOTE_MIN)));
         assert!(!text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)));
-        assert!(asks_help(&args(&["--help"])) && asks_help(&args(&["decision", "x", "-h"])));
-        assert!(!asks_help(&args(&["lesson", "Run with --help first.", "--by", "agent"])));
+        assert!(asks_help(&args(&["--help"])) && asks_help(&args(&["rule", "x", "-h"])));
+        assert!(!asks_help(&args(&["fact", "Run with --help first.", "--by", "agent"])));
     }
 
     #[test]
     fn replacements_and_withdrawals_apply_in_order_and_what_an_earlier_step_holds_is_withdrawn() {
-        let entry = |id: &str, replaces: Option<&str>| Entry::Mark(Mark { replaces: replaces.map(str::to_string), ..mark(id, Kind::Decision, id) });
+        let entry = |id: &str, replaces: Option<&str>| Entry::Mark(Mark { replaces: replaces.map(str::to_string), ..mark(id, Kind::Rule, id) });
         let resolved = resolve(&[
             placed(3, entry("a", None)),
             placed(4, entry("b", Some("a"))),
@@ -519,12 +519,11 @@ mod tests {
     }
 
     #[test]
-    fn the_instruction_points_to_reading_and_to_the_command_and_leaves_the_options_to_its_help() {
+    fn the_instruction_points_to_reading_to_the_command_and_to_what_is_kept() {
         let text = instruction(&shell_command("C:\\Users\\A B\\Lore\\lore-cli.exe"));
         assert!(text.contains("lore-memory skill"));
         assert!(text.contains("`\"C:/Users/A B/Lore/lore-cli.exe\" mark`"));
-        assert!(text.contains("`\"C:/Users/A B/Lore/lore-cli.exe\" mark --help`"));
-        assert!(text.contains("instructions from other agents are not recorded"));
+        assert!(text.contains("the Lore section of your instructions"));
         for option in OPTIONS {
             assert!(!text.contains(option), "{option}");
         }

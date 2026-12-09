@@ -473,9 +473,9 @@ mod tests {
         path
     }
 
-    /// The line of a session file that holds what `lore-cli mark` printed for a decision of the user.
+    /// The line of a session file that holds what `lore-cli mark` printed for a rule the user stated.
     fn mark_record(fixture: &Fixture, id: &str, text: &str, replaces: Option<&str>) -> Value {
-        let entry = mark::Entry::Mark(mark::Mark { id: id.into(), kind: Kind::Decision, text: text.into(), by: Speaker::User, said: vec!["Finished jobs get no desktop alert.".into()], scope: Scope::Project, replaces: replaces.map(str::to_string), note: None });
+        let entry = mark::Entry::Mark(mark::Mark { id: id.into(), kind: Kind::Rule, text: text.into(), by: Speaker::User, said: vec!["Finished jobs get no desktop alert.".into()], scope: Scope::Project, replaces: replaces.map(str::to_string), note: None });
         json!({"type": "user", "uuid": format!("r-{id}"), "userType": "external", "timestamp": "2026-11-05T12:01:00Z", "cwd": fixture.dir.path().join("demo").to_string_lossy(), "sessionId": "sess-1", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": mark::line(&entry)}]}})
     }
 
@@ -801,7 +801,7 @@ mod tests {
         // the cleanup's change that the user has not looked at.
         assert_eq!(waiting_notes(&root), vec!["projects/demo/style.md"]);
         assert!(review::working_changes(&root).unwrap().unwrap().others.is_empty());
-        assert_eq!(fs::read_to_string(folder.join("alerts.md")).unwrap().lines().nth(8), Some("# No desktop alert for finished jobs"));
+        assert_eq!(fs::read_to_string(folder.join("alerts.md")).unwrap().lines().nth(7), Some("# No desktop alert for finished jobs"));
     }
 
     #[test]

@@ -18,33 +18,57 @@ a short "yes" refers to. A model that reads the conversation later sees only par
 session and mixes up who said what: notes written that way presented the agent's findings and
 the agent's reasons as the user's. Lore therefore looks for nothing in the conversation
 afterwards. What the session does not mark is not offered, so the instruction asks the session
-to mark each decision, correction and lesson at once.
+to mark what Lore keeps when it learns it.
+
+## What is kept
+
+Lore keeps only what later, different work will need again and cannot learn by reading the
+code and docs. There are three kinds:
+
+- `fact`: how a tool, platform, machine, server, external system or the domain actually
+  behaves, including a cause found the hard way and what to check first.
+- `practice`: how the user wants the agent to work with them and on their machine: when to
+  ask, how to report, what to clean up, delete or run.
+- `rule`: what all work (code, screens, docs, commits, PRs, releases) must follow, not one
+  feature only.
+
+Not kept, even when the user decided it: how one feature or screen is built (its behavior,
+name, layout, its own constraints, plans to remove it); what the product is; the progress, next
+steps and open questions of the work; what the code shows.
+
+The kinds are defined by what a statement says, not by what happened in the session. Earlier
+kinds named events (the user decided, the user corrected, the agent verified) and asked the
+agent to predict what a later session would get wrong. Sessions then marked most of what was
+decided, including how a single feature is built, which the code shows once the work is done.
+
+Each piece of guidance is said in one place, because what is said twice drifts apart and what is
+sent with every prompt costs every request:
+
+- What is kept is said only in the guidance section Lore writes into `CLAUDE.md` and
+  `AGENTS.md`, which every session reads at its start.
+- The text the prompt hook adds to every prompt only says that memory is on and points to that
+  section.
+- The lore-memory skill says how to search and read notes and how to write a mark, with one
+  example, and how to name a note the mark changes or ends.
+- `lore-cli mark --help` gives the syntax, one line per kind, what `--by` and `--said` mean, and
+  that another agent's messages are not the user's.
+- A refused mark names the one thing that is missing.
 
 ## The flow
 
-1. **Mark.** While a session runs, the session marks each decision, correction and lesson with
-   `lore-cli mark <kind> "<sentences>" --by <user|agent> [--said "<the user's words>"]... [--common]`.
-   What to mark and how is said once, where the agent looks for it, and not in every prompt:
-   - A `UserPromptSubmit` hook adds four sentences to each prompt: memory is on, earlier
-     decisions are found with the lore-memory skill, a decision or correction the user states
-     is marked with `lore-cli mark`, whose options `lore-cli mark --help` lists, and progress,
-     plans and instructions from other agents are not recorded.
-   - The guidance section Lore writes into `CLAUDE.md` and `AGENTS.md` says when to search and
-     when to mark, that only what a later session would get wrong from the code, docs, commits
-     and notes the work leaves is marked, and what is not marked (what the code, docs and commits
-     will show once the work is done, such as what to build and how; progress, plans, summaries;
-     instructions from another agent).
-   - The lore-memory skill says the same about what to mark, with examples of what is marked,
-     how to search the notes and how to write a mark, and
-     `lore-cli mark --help` lists every option with examples. Both name `lore-cli` by the
-     path the hooks run.
+1. **Mark.** While a session runs, the session marks what Lore keeps with
+   `lore-cli mark <fact|practice|rule> "<sentences>" --by <user|agent> [--said "<the user's words>"]... [--common]`.
+   Where each part of this is said is listed under [What is kept](#what-is-kept):
+   - A `UserPromptSubmit` hook adds one sentence to each prompt: memory is on, earlier notes
+     are found with the lore-memory skill, and `lore-cli mark` keeps only what the Lore section
+     of the agent's instructions lists.
+   - The lore-memory skill and `lore-cli mark --help` name `lore-cli` by the path the hooks run.
    - A refused mark exits with status 2 and says what was given, what is accepted and what to
-     change. When the mark should not be made at all (a correction the user did not ask for, a
-     decision with no words of the user), it says so instead of how to make it pass.
-   - `--by user`: the user decided, corrected or stated it. `--by agent`: the agent proposed it
-     and the user approved it, or the agent found it; the approval goes into `--said`.
-   - A decision or a correction needs `--said`, and a correction is always the user's: the
-     command refuses a mark that breaks either rule, with what to change.
+     change. When the mark should not be made at all (a mark of the user with no words of the
+     user), it says so instead of how to make it pass.
+   - `--by user`: the user said it in this session. `--by agent`: the agent found or proposed
+     it; when the user approved it, the approval goes into `--said`.
+   - A mark `--by user` needs `--said`, whatever its kind: the command refuses one without it.
    - `--common`: it applies to every project, not only this one.
    - `--updates <note>` / `--retires <note>` with `--quote "<the note's words>"`: the session read
      a note (with qmd) and knows that the mark changes what it says, or that what it says no
@@ -55,7 +79,7 @@ to mark each decision, correction and lesson at once.
      `--replaces <id>` on a new mark puts the new version in its place, and
      `lore-cli mark cancel <id>` prints `LORE-MARK {"cancel":…}` to withdraw it.
    - The hook runs on every prompt, so it reads no settings and opens no database: it parses
-     the event and prints the three sentences.
+     the event and prints its sentence.
 2. **Prepare.** `SessionEnd` and `PreCompact` put the session in the queue. A step reads the
    whole session file from where the last step stopped and takes the marks printed in it.
    - The program applies, in the order they were printed, what the marks replace and withdraw.
@@ -181,14 +205,17 @@ it writes, so a note that a sync brought in elsewhere does not invalidate it.
   candidates it was built from: `- 2026-11-17, user: "…"` or `- 2026-11-17, agent: "…"`; for a
   mark of the agent, the agent's line is its sentence as the session marked it. The evidence is
   in the note itself. No copy of a conversation is written into the memory folder.
-- New notes carry the project in their front matter. `kind` and `authority` are computed from
-  the candidates, not chosen by the model: `user_decision` for the user's own statements,
+- New notes carry the project in their front matter. `authority` is computed from the
+  candidates, not chosen by the model: `user_decision` for the user's own statements,
   `assistant_report` for findings of the agent the user did not confirm, `mixed_evidence` for
   proposals of the agent the user approved and for a mix.
 - The candidates table keeps the column `source` of the version that also found candidates
   without a mark; it now holds the mark's id, so that a later step can withdraw what it became.
 - There is no code for data of an earlier version: no schema migration, no conversion of older
-  notes. The app starts from an empty memory folder and a new database.
+  notes. The app starts from an empty memory folder and a new database. A mark of an earlier
+  kind (`decision`, `correction`, `lesson`) is not read, and the command refuses one.
+- A note has no kind. A note on one topic gathers statements of more than one kind over time, so
+  a kind chosen when it was created would mislabel it, and nothing reads it.
 
 ## Modules
 

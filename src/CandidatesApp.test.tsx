@@ -43,7 +43,7 @@ function candidate(id: number, overrides: Partial<Candidate> = {}): Candidate {
     sessionId: "session-lore",
     provider: "claude",
     project: "lore",
-    kind: "decision",
+    kind: "rule",
     text: `후보 ${id}`,
     mark: `m${id}`,
     scope: "project",
@@ -59,7 +59,7 @@ function candidate(id: number, overrides: Partial<Candidate> = {}): Candidate {
 
 const LOCAL = candidate(1, { text: "후보 큐는 이 PC에만 두고, 싱크는 노트만 한다." });
 const DIFFERS = candidate(2, {
-  kind: "correction",
+  kind: "practice",
   text: "세션이 끝나면 노트를 바로 쓰지 않고 후보를 목록으로 보여 준다.",
   relation: {
     type: "differs",
@@ -68,12 +68,12 @@ const DIFFERS = candidate(2, {
     quotes: ["세션이 끝나면 모델이 노트를 바로 고쳐 쓴다.", "변경은 리뷰 창의 diff로 확인한다."],
   },
 });
-const LESSON = candidate(3, {
+const FACT = candidate(3, {
   jobId: "job-viewer",
   sessionId: "session-viewer",
   provider: "codex",
   project: "viewer",
-  kind: "lesson",
+  kind: "fact",
   text: "Windows에서는 동기 명령 안에서 창을 만들면 멈춘다.",
   evidence: [{ ref: "t9", quote: "동기 명령에서 창을 만들자 교착이 일어났습니다.", speaker: "agent", at: "" }],
   createdAt: NOW - 3600,
@@ -98,7 +98,7 @@ const WRITTEN = batch(4, {
 });
 
 function snapshot(overrides: Partial<CandidatesSnapshot> = {}): CandidatesSnapshot {
-  return { waiting: [LOCAL, DIFFERS, LESSON], applying: [], failed: [], applied: [], autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, now: NOW, ...overrides };
+  return { waiting: [LOCAL, DIFFERS, FACT], applying: [], failed: [], applied: [], autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, now: NOW, ...overrides };
 }
 
 /** Serve `first`, then whatever `next` is set to, the way the window reloads after each action. */
@@ -145,7 +145,7 @@ describe("candidates window", () => {
     const groups = within(list()).getAllByRole("list");
     const found = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(LOCAL.createdAt * 1000));
     expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([`lore · Claude · ${found}`, "viewer · Codex · 1h ago"]);
-    expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Not decided", "Not decided", "Not decided"]);
+    expect([LOCAL, DIFFERS, FACT].map(stateOf)).toEqual(["Not decided", "Not decided", "Not decided"]);
     expect(row(LOCAL)).toHaveAttribute("aria-current", "true");
     expect(detail()).toHaveTextContent(LOCAL.text);
     expect(detail()).toHaveTextContent("Claude session · found");
@@ -157,14 +157,14 @@ describe("candidates window", () => {
   });
 
   it("says in each row what kind it is and what approving it does to the notes", async () => {
-    await open(snapshot({ waiting: [LOCAL, DIFFERS, ENDS, { ...LESSON, scope: "common" }] }));
+    await open(snapshot({ waiting: [LOCAL, DIFFERS, ENDS, { ...FACT, scope: "common" }] }));
     const rows = rowsOf();
-    expect(rows[0]).toHaveTextContent("Decision");
+    expect(rows[0]).toHaveTextContent("Rule");
     expect(rows[0]).not.toHaveTextContent("·");
-    expect(rows[1]).toHaveTextContent("Correction");
+    expect(rows[1]).toHaveTextContent("Practice");
     expect(rows[1]).toHaveTextContent("Edits a note");
     expect(rows[2]).toHaveTextContent("Deletes a note");
-    expect(rows[3]).toHaveTextContent("Lesson");
+    expect(rows[3]).toHaveTextContent("Fact");
     expect(rows[3]).toHaveTextContent("All projects");
     // How long a candidate waited matters only when it is approved without the user.
     expect(rows[0]).not.toHaveTextContent(/Waiting|Found today/);
@@ -197,17 +197,17 @@ describe("candidates window", () => {
 
   it("says when the evidence is the agent's words and not the user's", async () => {
     await open();
-    await userEvent.click(row(LESSON));
+    await userEvent.click(row(FACT));
     expect(detail()).toHaveTextContent("Agent");
     expect(detail()).toHaveTextContent("동기 명령에서 창을 만들자 교착이 일어났습니다.");
     expect(detail()).toHaveTextContent("The agent found this; nothing you said is attached.");
   });
 
   it("does not repeat the sentence as evidence when the agent's words are the sentence itself", async () => {
-    const found = { ...LESSON, evidence: [{ ...LESSON.evidence[0], quote: LESSON.text }] };
+    const found = { ...FACT, evidence: [{ ...FACT.evidence[0], quote: FACT.text }] };
     const approved = candidate(6, { text: "작업이 끝나도 알림을 띄우지 않는다.", evidence: [{ ref: "L40", quote: "작업이 끝나도 알림을 띄우지 않는다.", speaker: "agent", at: "" }, { ref: "t39", quote: "그래, 알림은 끄자", speaker: "user", at: "2026-12-07 10:00:00" }] });
     await open(snapshot({ waiting: [found, approved] }));
-    expect(within(detail()).getAllByText(LESSON.text)).toHaveLength(1);
+    expect(within(detail()).getAllByText(FACT.text)).toHaveLength(1);
     expect(detail()).not.toHaveTextContent(/Agent/);
     expect(detail()).toHaveTextContent("The agent found this; nothing you said is attached.");
     await userEvent.click(row(approved));
@@ -227,7 +227,7 @@ describe("candidates window", () => {
     await userEvent.keyboard("{Enter}");
     expect(api.editCandidate).not.toHaveBeenCalled();
 
-    served.next = snapshot({ waiting: [{ ...LOCAL, text: "후보는 이 PC에만\n둔다.", edited: true }, DIFFERS, LESSON] });
+    served.next = snapshot({ waiting: [{ ...LOCAL, text: "후보는 이 PC에만\n둔다.", edited: true }, DIFFERS, FACT] });
     await userEvent.keyboard("e");
     await userEvent.clear(field());
     await userEvent.type(field(), "후보는 이 PC에만{Shift>}{Enter}{/Shift}둔다.{Enter}");
@@ -285,9 +285,9 @@ describe("candidates window", () => {
     expect(row(DIFFERS)).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("d");
     expect(stateOf(DIFFERS)).toBe("Discarded");
-    expect(row(LESSON)).toHaveAttribute("aria-current", "true");
+    expect(row(FACT)).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("l");
-    expect(stateOf(LESSON)).toBe("Later");
+    expect(stateOf(FACT)).toBe("Later");
     expect(screen.getByText("3 candidates waiting · 3 decided")).toBeInTheDocument();
     expect(footer()).toHaveTextContent("1 approve");
     expect(footer()).toHaveTextContent("1 discard");
@@ -295,14 +295,14 @@ describe("candidates window", () => {
     expect(screen.getByRole("button", { name: "Apply: approve 1, discard 1" })).toBeEnabled();
 
     // Every one is decided, so it stays on the last; u takes the decision back.
-    expect(row(LESSON)).toHaveAttribute("aria-current", "true");
+    expect(row(FACT)).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("u");
-    expect(stateOf(LESSON)).toBe("Not decided");
+    expect(stateOf(FACT)).toBe("Not decided");
     await userEvent.keyboard("{ArrowUp}");
     expect(row(DIFFERS)).toHaveAttribute("aria-current", "true");
     await userEvent.keyboard("a");
     expect(stateOf(DIFFERS)).toBe("Approved");
-    expect(row(LESSON)).toHaveAttribute("aria-current", "true");
+    expect(row(FACT)).toHaveAttribute("aria-current", "true");
     expect(api.approveCandidates).not.toHaveBeenCalled();
     expect(api.discardCandidates).not.toHaveBeenCalled();
   });
@@ -330,17 +330,17 @@ describe("candidates window", () => {
 
   describe("a session read again after another session's candidates arrived", () => {
     const LATER = candidate(6, { text: "세션을 다시 읽어 나온 후보도 같은 세션 묶음에 보인다.", createdAt: NOW - 60 });
-    const arrived = () => snapshot({ waiting: [LOCAL, LESSON, LATER] });
+    const arrived = () => snapshot({ waiting: [LOCAL, FACT, LATER] });
 
     it("steps through the candidates in the order the list shows them", async () => {
       await open(arrived());
-      expect(rowsOf().map((button) => button.textContent)).toEqual([expect.stringContaining(LOCAL.text), expect.stringContaining(LATER.text), expect.stringContaining(LESSON.text)]);
+      expect(rowsOf().map((button) => button.textContent)).toEqual([expect.stringContaining(LOCAL.text), expect.stringContaining(LATER.text), expect.stringContaining(FACT.text)]);
       expect(detail()).toHaveTextContent("1 of 3");
       await userEvent.keyboard("d");
       expect(row(LATER)).toHaveAttribute("aria-current", "true");
       expect(detail()).toHaveTextContent("2 of 3");
       await userEvent.keyboard("{ArrowDown}");
-      expect(row(LESSON)).toHaveAttribute("aria-current", "true");
+      expect(row(FACT)).toHaveAttribute("aria-current", "true");
       expect(detail()).toHaveTextContent("3 of 3");
       await userEvent.keyboard("k");
       expect(row(LATER)).toHaveAttribute("aria-current", "true");
@@ -349,7 +349,7 @@ describe("candidates window", () => {
     it("goes on with the candidate below in the list after applying", async () => {
       const served = await open(arrived());
       await userEvent.keyboard("a");
-      served.next = snapshot({ waiting: [LESSON, LATER] });
+      served.next = snapshot({ waiting: [FACT, LATER] });
       await userEvent.click(screen.getByRole("button", { name: "Apply: approve 1" }));
       expect(await screen.findByText("2 candidates waiting · 0 decided")).toBeInTheDocument();
       expect(row(LATER)).toHaveAttribute("aria-current", "true");
@@ -357,7 +357,7 @@ describe("candidates window", () => {
 
     it("goes on with the candidate below in the list when the one in view leaves it", async () => {
       const served = await open(arrived());
-      served.next = snapshot({ waiting: [LESSON, LATER] });
+      served.next = snapshot({ waiting: [FACT, LATER] });
       await stateChanged();
       expect(await screen.findByText("2 candidates waiting · 0 decided")).toBeInTheDocument();
       expect(row(LATER)).toHaveAttribute("aria-current", "true");
@@ -368,12 +368,12 @@ describe("candidates window", () => {
     const served = await open();
     await userEvent.keyboard("a");
     await userEvent.keyboard("d");
-    served.next = snapshot({ waiting: [LESSON], applying: [batch(4, { status: "applying" })] });
+    served.next = snapshot({ waiting: [FACT], applying: [batch(4, { status: "applying" })] });
     await userEvent.click(screen.getByRole("button", { name: "Apply: approve 1, discard 1" }));
     expect(api.approveCandidates).toHaveBeenCalledWith([1]);
     expect(api.discardCandidates).toHaveBeenCalledWith([2]);
     expect(await screen.findByText("1 candidate waiting · 0 decided")).toBeInTheDocument();
-    expect(detail()).toHaveTextContent(LESSON.text);
+    expect(detail()).toHaveTextContent(FACT.text);
     expect(footer()).toHaveTextContent("Writing what you approved into the notes…");
     expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
     expect(screen.getByRole("tab", { name: /^To review/ })).toHaveAttribute("aria-selected", "true");
@@ -405,9 +405,9 @@ describe("candidates window", () => {
     const served = await open(snapshot({ waiting: [LOCAL, DIFFERS] }));
     served.next = snapshot();
     await stateChanged();
-    expect(await within(list()).findByRole("button", { name: new RegExp(LESSON.text) })).toBeInTheDocument();
+    expect(await within(list()).findByRole("button", { name: new RegExp(FACT.text) })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Approve 3 undecided candidates" }));
-    expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Approved", "Approved", "Approved"]);
+    expect([LOCAL, DIFFERS, FACT].map(stateOf)).toEqual(["Approved", "Approved", "Approved"]);
     expect(screen.getByRole("button", { name: "Approve 0 undecided candidates" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Apply: approve 3" })).toBeEnabled();
     expect(api.approveCandidates).not.toHaveBeenCalled();
@@ -418,9 +418,9 @@ describe("candidates window", () => {
     await userEvent.keyboard("a");
     served.next = snapshot();
     await stateChanged();
-    expect(await within(list()).findByRole("button", { name: new RegExp(LESSON.text) })).toBeInTheDocument();
+    expect(await within(list()).findByRole("button", { name: new RegExp(FACT.text) })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Discard 2 undecided candidates" }));
-    expect([LOCAL, DIFFERS, LESSON].map(stateOf)).toEqual(["Approved", "Discarded", "Discarded"]);
+    expect([LOCAL, DIFFERS, FACT].map(stateOf)).toEqual(["Approved", "Discarded", "Discarded"]);
     expect(screen.getByRole("button", { name: "Discard 0 undecided candidates" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Apply: approve 1, discard 2" })).toBeEnabled();
     expect(api.discardCandidates).not.toHaveBeenCalled();
@@ -429,21 +429,21 @@ describe("candidates window", () => {
   it("discards together the candidates that arrive after earlier ones were applied, all of them at once", async () => {
     const served = await open(snapshot({ waiting: [LOCAL] }));
     await userEvent.click(screen.getByRole("button", { name: "Discard 1 undecided candidate" }));
-    served.next = snapshot({ waiting: [DIFFERS, LESSON, ENDS] });
+    served.next = snapshot({ waiting: [DIFFERS, FACT, ENDS] });
     await userEvent.click(screen.getByRole("button", { name: "Apply: discard 1" }));
     expect(await screen.findByText("3 candidates waiting · 0 decided")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Discard 3 undecided candidates" }));
-    expect([DIFFERS, LESSON, ENDS].map(stateOf)).toEqual(["Discarded", "Discarded", "Discarded"]);
+    expect([DIFFERS, FACT, ENDS].map(stateOf)).toEqual(["Discarded", "Discarded", "Discarded"]);
   });
 
   it("keeps its place when the candidate in view leaves the list", async () => {
     const served = await open();
     await userEvent.click(row(DIFFERS));
-    served.next = snapshot({ waiting: [LOCAL, LESSON] });
+    served.next = snapshot({ waiting: [LOCAL, FACT] });
     await stateChanged();
     expect(await screen.findByText("2 candidates waiting · 0 decided")).toBeInTheDocument();
-    expect(row(LESSON)).toHaveAttribute("aria-current", "true");
-    expect(detail()).toHaveTextContent(LESSON.text);
+    expect(row(FACT)).toHaveAttribute("aria-current", "true");
+    expect(detail()).toHaveTextContent(FACT.text);
   });
 
   it("lists a note whose change waits for review and one that already said a sentence, without counting them as written", async () => {
@@ -454,7 +454,7 @@ describe("candidates window", () => {
         notes: [
           { path: "projects/lore/quiet-jobs.md", action: "created", items: [LOCAL.text] },
           { path: "projects/lore/alerts.md", action: "proposed", items: [LOCAL.text] },
-          { path: "projects/lore/language.md", action: "unchanged", items: [LESSON.text] },
+          { path: "projects/lore/language.md", action: "unchanged", items: [FACT.text] },
         ],
       },
     });

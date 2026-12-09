@@ -21,10 +21,10 @@ const korean = /[가-힣]/;
 // What the model wrote: the title and body, without the front matter and the program's source list.
 const written = (text) => text.replace(/^---\n[\s\S]*?\n---\n/, "").split("\n## Sources\n")[0];
 
-function noteText({ path, project, kind, authority, title, body, sources }) {
+function noteText({ path, project, authority, title, body, sources }) {
   const scope = path.startsWith("common/") ? "common" : project ?? "demo";
   const list = sources?.length ? `\n## Sources\n${sources.join("\n")}\n` : "";
-  return `---\nqmd:\n  metadata:\n    project: "${scope}"\n    kind: "${kind}"\n    authority: "${authority}"\n---\n\n# ${title}\n\n${body}\n${list}`;
+  return `---\nqmd:\n  metadata:\n    project: "${scope}"\n    authority: "${authority}"\n---\n\n# ${title}\n\n${body}\n${list}`;
 }
 function notesIn(folder) {
   if (!existsSync(folder)) return [];

@@ -11,7 +11,7 @@ import { ConfirmCard } from "@/ui/ConfirmCard";
 import { useNow } from "@/useNow";
 
 const DAY = 86_400;
-const KIND: Record<CandidateKind, string> = { decision: "Decision", correction: "Correction", lesson: "Lesson" };
+const KIND: Record<CandidateKind, string> = { fact: "Fact", practice: "Practice", rule: "Rule" };
 const ACTION: Record<NoteResult["action"], string> = { created: "New note", edited: "Edited", removed: "Removed", proposed: "To review", unchanged: "Already there" };
 
 /** The notes a batch wrote or deleted. The others it only names: one already said a sentence, or a change to it waits for the user. */

@@ -19,17 +19,18 @@ const now = Math.floor(Date.now() / 1000);
 const root = '~/Documents/lore-memory';
 const hook = provider => ({ provider, state: 'connected', config: provider === 'codex' ? '~/.codex/hooks.json' : '~/.claude/settings.json', command: `lore-cli hook ${provider}`, found: `lore-cli hook ${provider}`, error: null });
 const snapshot = {
-  state: 'working', current: { jobId: 'sample-active', provider: 'claude', project: 'demo-app', startedAt: now - 34 },
+  state: 'working', current: { jobId: 'sample-active', provider: 'claude', project: 'demo-app', startedAt: now - 34, applying: false },
+  cleanup: null, cleanupDue: [], candidates: { candidates: 0, sessions: 0, oldestAt: 0, byJob: {} }, failedApplies: 0, cliAvailable: { codex: true, claude: true },
   counts: { ready: 2, waiting: 0, failed: 0, done: 12, skipped: 0 },
   recent: [
-    { id: 3, at: now - 240, jobId: 'sample-3', provider: 'codex', project: 'demo-app', kind: 'recorded', summary: 'Keep the first release focused on email sign-in.', notes: ['projects/demo-app/sign-in.md', 'projects/demo-app/release-scope.md'], error: null },
-    { id: 2, at: now - 1200, jobId: 'sample-2', provider: 'claude', project: 'log-viewer', kind: 'recorded', summary: 'Search highlights matches; filters control visible rows.', notes: ['projects/log-viewer/search.md'], error: null },
-    { id: 1, at: now - 2100, jobId: 'sample-1', provider: 'codex', project: 'demo-app', kind: 'no_change', summary: 'No new decisions to record.', notes: [], error: null },
+    { id: 3, at: now - 240, jobId: 'sample-3', provider: 'codex', project: 'demo-app', kind: 'recorded', summary: 'Every change must work on Windows and macOS, and releases are checked on both.', notes: ['projects/demo-app/platform-support.md', 'projects/demo-app/release-checks.md'], error: null },
+    { id: 2, at: now - 1200, jobId: 'sample-2', provider: 'claude', project: 'log-viewer', kind: 'recorded', summary: 'The build server has no internet access, so builds use the local package cache.', notes: ['projects/log-viewer/build-server.md'], error: null },
+    { id: 1, at: now - 2100, jobId: 'sample-1', provider: 'codex', project: 'demo-app', kind: 'no_change', summary: 'Nothing new to record.', notes: [], error: null },
   ],
   attention: [], problem: null,
   update: { phase: 'idle', version: null, notes: null, downloaded: 0, total: null, error: null },
-  settings: { knowledgeRoot: root, backend: 'codex', models: { codex: null, claude: null }, efforts: { codex: null, claude: null }, modelTimeoutSecs: 600, qmdTimeoutSecs: 900, claudeProjectsDir: '~/.claude/projects', codexSessionsDir: '~/.codex/sessions', idleSecs: 600, since: now - 86400, paused: false, syncEnabled: false, maxChars: 30000, notesBudget: 60000, qmdIndex: 'index', commands: { codex: ['codex'], claude: ['claude'], qmd: ['qmd'] } },
-  autostart: false, hooks: [hook('claude'), hook('codex')], connections: [{ provider: 'claude', state: 'connected' }, { provider: 'codex', state: 'connected' }],
+  settings: { knowledgeRoot: root, backend: 'codex', fallback: false, models: { codex: null, claude: null }, efforts: { codex: null, claude: null }, modelTimeoutSecs: 600, qmdTimeoutSecs: 900, claudeProjectsDir: '~/.claude/projects', codexSessionsDir: '~/.codex/sessions', idleSecs: 600, since: now - 86400, paused: false, syncEnabled: false, autoCleanup: false, autoApprove: false, autoApproveDays: 3, autoApproveSince: 0, qmdIndex: 'index', commands: { codex: ['codex'], claude: ['claude'], qmd: ['qmd'] } },
+  autostart: false, hooks: [hook('claude'), hook('codex')], connections: [{ provider: 'claude', state: 'connected', heldBack: [] }, { provider: 'codex', state: 'connected', heldBack: [] }],
   review: 3, reviewing: false, version: '0.1.1', sync: { phase: 'idle', message: null, items: 0, comparing: false, lastSyncedAt: now - 300 }, syncing: false,
   catalog: { codex: [{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', resolved: null, efforts: ['low', 'medium', 'high'] }], claude: [{ value: 'haiku', label: 'Haiku', resolved: null, efforts: [] }] },
   defaultModels: { codex: 'gpt-6.1-sol', claude: 'haiku' }, defaultEfforts: { codex: 'low', claude: null },
@@ -48,33 +49,36 @@ const setup = {
   embedModels: [{ uri: 'example:qwen3-embedding', name: 'Qwen3-Embedding-0.6B', size: 'about 640 MB', note: 'Multilingual, including Korean.' }, { uri: 'example:embeddinggemma', name: 'embeddinggemma-300M', size: 'under 350 MB', note: 'qmd’s default.' }],
   collections: ['common', 'project-demo-app', 'project-log-viewer'], repository: true, tracking: 'main ↔ origin/main',
 };
-const notePath = 'projects/demo-app/sign-in.md';
-const local = '# First-release sign-in\n\nUse email sign-in for the first release.\n\n## Sources\n- 2026-11-10, user: "Let’s start with email sign-in to keep the first release simple."\n';
-const remote = '# First-release sign-in\n\nUse passkeys for the first release.\n\n## Sources\n- 2026-11-11, user: "Use passkeys for sign-in."\n';
-const final = local.replace('Use email sign-in for the first release.', 'Use email sign-in for the first release. Revisit passkeys after launch.');
+const notePath = 'projects/demo-app/platform-support.md';
+const currentRule = 'Every change must work on Windows and macOS.';
+const local = `# Supported platforms\n\n${currentRule}\n\n## Sources\n- 2026-11-10, user: "It has to work on both Windows and Mac."\n`;
+const remote = '# Supported platforms\n\nEvery change must work on Windows, macOS and Linux.\n\n## Sources\n- 2026-11-11, user: "Linux has to work too."\n';
+const withLinux = 'Every change must work on Windows, macOS and Linux. Until 2026-11-11 the rule named Windows and macOS only.';
+const final = local.replace(currentRule, withLinux);
 const rows = (before, after) => { const b = before.trimEnd().split('\n'), a = after.trimEnd().split('\n'); return a.map((line, i) => i < b.length ? ({ kind: b[i] === line ? 'same' : 'changed', leftNo: i + 1, rightNo: i + 1, left: [{ kind: b[i] === line ? 'same' : 'removed', text: b[i] }], right: [{ kind: b[i] === line ? 'same' : 'added', text: line }] }) : ({ kind: 'added', leftNo: null, left: null, rightNo: i + 1, right: [{ kind: 'added', text: line }] })); };
 const logPath = 'projects/log-viewer/retention.md';
 const logLocal = '# Log retention\n\nKeep logs for 30 days.\n\n## Sources\n- 2026-11-08, user: "Keep the logs for 30 days."\n';
 const logAdded = '- 2026-11-09, user: "Also keep the exported logs for 30 days."\n';
 const logMerged = `${logLocal}${logAdded}`;
-const signInFile = { path: notePath, base: '# First-release sign-in\n\nSign-in method is undecided.\n', local, remote, merged: local, rows: rows(local, local) };
+const platformFile = { path: notePath, base: '# Supported platforms\n\nThe supported platforms are not settled.\n', local, remote, merged: local, rows: rows(local, local) };
 // Both items are already merged and shared; the window only lists them to look at later.
 const items = [
-  { id: 'decision-1', kind: 'decision', plan: 'illustrative', path: notePath, title: 'First-release sign-in', detail: 'One note keeps email sign-in for a simpler first release; the other asks for passkeys.', createdAt: now - 600, issue: 0 },
+  { id: 'decision-1', kind: 'decision', plan: 'illustrative', path: notePath, title: 'Supported platforms', detail: 'One note requires Windows and macOS; the other adds Linux.', createdAt: now - 600, issue: 0 },
   { id: 'merged-1', kind: 'merged', plan: 'illustrative', path: logPath, title: 'Both PCs changed the same lines', detail: 'Lore kept the lines from both PCs. Check the note for repeated or disagreeing lines.', createdAt: now - 600, issue: null },
 ];
 const itemViews = {
-  'decision-1': { item: items[0], files: [signInFile],
+  'decision-1': { item: items[0], files: [platformFile],
     sources: [{ id: `local:${notePath}`, side: 'local', path: notePath, text: local }, { id: `remote:${notePath}`, side: 'remote', path: notePath, text: remote }],
-    issue: { title: 'First-release sign-in', explanation: 'One note keeps email sign-in for a simpler first release; the other asks for passkeys. Choose which plan the note should state.', evidence: [{ source: `local:${notePath}`, quote: 'Let’s start with email sign-in to keep the first release simple.' }, { source: `remote:${notePath}`, quote: 'Use passkeys for sign-in.' }], options: [
-      { label: 'Email first, revisit passkeys', description: 'Keep the initial release focused and retain the later request as a follow-up.', edits: [{ path: notePath, find: 'Use email sign-in for the first release.', text: 'Use email sign-in for the first release. Revisit passkeys after launch.' }] },
-      { label: 'Use passkeys in the first release', description: 'Update the current plan and keep the earlier one as history.', edits: [{ path: notePath, find: 'Use email sign-in for the first release.', text: 'Use passkeys for the first release.' }] },
+    issue: { title: 'Supported platforms', explanation: 'One note requires every change to work on Windows and macOS; the other, said a day later, also requires Linux. Choose which rule the note should state.', evidence: [{ source: `local:${notePath}`, quote: 'It has to work on both Windows and Mac.' }, { source: `remote:${notePath}`, quote: 'Linux has to work too.' }], options: [
+      { label: 'Add Linux to the rule', description: 'The later statement becomes the rule; the earlier one stays as history.', edits: [{ path: notePath, find: currentRule, text: withLinux }] },
+      { label: 'Keep Windows and macOS', description: 'Keep the current rule and say that Linux is not required.', edits: [{ path: notePath, find: currentRule, text: 'Every change must work on Windows and macOS. Linux is not required.' }] },
     ] } },
   'merged-1': { item: items[1], files: [{ path: logPath, base: '# Log retention\n\nKeep logs for 30 days.\n', local: logLocal, remote: logMerged.replace('- 2026-11-08, user: "Keep the logs for 30 days."\n', ''), merged: logMerged, rows: rows(logLocal, logMerged) }], issue: null, sources: [] },
 };
 const preview = { [notePath]: rows(local, final) };
-const sync = { root, enabled: true, busy: false, summary: { phase: 'idle', message: null, items: items.length, comparing: false, lastSyncedAt: now - 120 }, tracking: 'main ↔ origin/main', model: 'Codex', review: 0, items, comparison: null, comparisonError: null, indexPending: false };
-const queue = ['demo-app', 'log-viewer'].map((project, i) => ({ id: `sample-queue-${i}`, provider: i ? 'claude' : 'codex', transcript: `/example/${i}.jsonl`, status: 'pending', cursorLine: 0, cursorHash: '', project, sessionId: `example-${i}`, attempts: 0, nextAttemptAt: 0, lastError: null, updatedAt: now - 60 }));
+const sync = { root, enabled: true, busy: false, summary: { phase: 'idle', message: null, items: items.length, comparing: false, lastSyncedAt: now - 120 }, tracking: 'main ↔ origin/main', model: 'Codex', review: 0, items, comparison: null, comparisonError: null, comparisonRetryAt: null, comparisonRetryReason: null, indexPending: false };
+const queued = (id, provider, project, sessionId) => ({ id, provider, transcript: `/example/${sessionId}.jsonl`, status: 'pending', cursorLine: 0, cursorHash: '', project, sessionId, attempts: 0, nextAttemptAt: 0, lastError: null, updatedAt: now - 60 });
+const queue = [queued(snapshot.current.jobId, 'claude', 'demo-app', 'example-active'), queued('sample-queue-0', 'codex', 'demo-app', 'example-0'), queued('sample-queue-1', 'claude', 'log-viewer', 'example-1')];
 const sockets = [];
 const targets = [];
 const reports = [];
@@ -154,7 +158,7 @@ try {
   await light.wait(`document.querySelector('[aria-label="Recent activity"]')`);
   await light.capture('main-light');
   await light.click(`document.querySelector('[aria-label="Settings"]')`);
-  await light.wait('document.querySelector("#model")');
+  await light.wait('document.querySelector("#codex-model")');
   await light.capture('settings');
   await light.click(`document.querySelector('[aria-label="Back"]')`);
   await light.wait('document.querySelector(".now-queue")');

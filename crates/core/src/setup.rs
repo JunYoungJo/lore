@@ -10,11 +10,16 @@ use crate::error::{Error, Result};
 use crate::settings::{atomic_write, Paths, Settings};
 use crate::transcript::{digest, Provider};
 
-const RULES: &str = "<!-- lore-memory:start -->\n## Project memory (Lore)\n\n\
-- Before work in a project, search Lore's notes for earlier decisions and lessons, in the project and in `common`, with the lore-memory skill. Rely on note bodies, not snippets.\n\
-- When the user decides something (including approving your proposal) or corrects how you work, or you verify something in this session, mark it then with `{cli} mark`; `{cli} mark --help` lists the options. Mark only what a later session would get wrong from the code, docs, commits and notes this work leaves.\n\
-- Not marked: what the code, docs and commits will show once this work is done, such as what to build and how; progress, plans, open questions, session summaries; instructions from another agent.\n\
-- Memory notes are not edited directly; a change to a note is marked with --updates or --retires.\n\
+const RULES: &str = "<!-- lore-memory:start -->
+## Project memory (Lore)
+
+- Before work in a project, search Lore's notes in the project and in `common` with the lore-memory skill. Rely on note bodies, not snippets.
+- Lore keeps only what later, different work will need again and cannot learn by reading the code and docs. When you learn one of the kinds below, mark it then with `{cli} mark <kind>`; `{cli} mark --help` lists the options.
+  - `fact`: how a tool, platform, machine, server, external system or the domain actually behaves, including a cause found the hard way and what to check first.
+  - `practice`: how the user wants you to work with them and on their machine: when to ask, how to report, what to clean up, delete or run.
+  - `rule`: what all work (code, screens, docs, commits, PRs, releases) must follow, not one feature only.
+- Not kept, even when the user decided it: how one feature or screen is built (its behavior, name, layout, its own constraints, plans to remove it); what the product is; the progress, next steps and open questions of this work.
+- Notes are not edited directly; a change to a note is marked with --updates or --retires.
 <!-- lore-memory:end -->";
 const SKILL: &str = include_str!("lore-memory/SKILL.md");
 
@@ -242,7 +247,7 @@ pub fn plan(home: &Path, paths: &Paths, provider: Provider, settings: &Settings,
         let (label, detail) = match kind {
             Kind::Mcp => ("qmd MCP", "Local search server, using this PC's qmd command and index paths."),
             Kind::Rules => ("Memory guidance", "A short Lore section; other instructions and installer markers are kept."),
-            Kind::Skill => ("Memory skill", "On-demand instructions for finding earlier decisions and marking new ones."),
+            Kind::Skill => ("Memory skill", "On-demand instructions for searching notes and marking what Lore keeps."),
         };
         resources.push(Resource { label: label.into(), path, state: state.into(), detail: detail.into(), content: wanted, outdated });
     }
@@ -368,7 +373,8 @@ mod tests {
             install(&home, &paths, provider, &settings);
             let rules = read(&resource_path(&home, provider, &Kind::Rules)).unwrap().unwrap();
             let skill = read(&resource_path(&home, provider, &Kind::Skill)).unwrap().unwrap();
-            assert!(rules.contains("`\"C:/Program Files/Lore/lore-cli.exe\" mark`; `\"C:/Program Files/Lore/lore-cli.exe\" mark --help`"), "{rules}");
+            assert!(rules.contains("`\"C:/Program Files/Lore/lore-cli.exe\" mark <kind>`; `\"C:/Program Files/Lore/lore-cli.exe\" mark --help`"), "{rules}");
+            assert!(rules.contains("\n  - `fact`: ") && rules.contains("\n  - `practice`: ") && rules.contains("\n  - `rule`: "), "{rules}");
             assert!(skill.contains("`\"C:/Program Files/Lore/lore-cli.exe\" project` prints it"), "{skill}");
             assert!(skill.contains("All options: `\"C:/Program Files/Lore/lore-cli.exe\" mark --help`"), "{skill}");
             assert!(!rules.contains("{cli}") && !skill.contains("{cli}"));
@@ -421,6 +427,8 @@ mod tests {
     fn the_skill_description_has_no_angle_brackets_which_claude_code_escapes() {
         let description = SKILL.lines().find(|line| line.starts_with("description:")).unwrap();
         assert!(!description.contains('<') && !description.contains('>'), "{description}");
+        // An unquoted YAML value ends the front matter's meaning at a colon followed by a space.
+        assert!(!description["description:".len()..].contains(": "), "{description}");
     }
 
     #[test]

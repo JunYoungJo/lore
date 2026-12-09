@@ -115,7 +115,8 @@ mod tests {
         }
         let output: serde_json::Value = serde_json::from_str(&prompt_output(Path::new("/Applications/Lore.app/Contents/MacOS/lore-cli"))).unwrap();
         assert_eq!(output["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
-        assert!(output["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("`/Applications/Lore.app/Contents/MacOS/lore-cli mark --help`"));
+        let context = output["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(context.contains("`/Applications/Lore.app/Contents/MacOS/lore-cli mark`") && context.contains("the Lore section of your instructions"), "{context}");
     }
 
     #[test]

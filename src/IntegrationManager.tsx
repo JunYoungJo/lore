@@ -196,7 +196,7 @@ function ClientPage({ data, client, status, checks, busy, run, prepare, notify }
               <code className="int-path">{client.hooks.config}</code>
               <p>SessionEnd, PreCompact and UserPromptSubmit run:</p>
               <pre>{client.hooks.command}</pre>
-              <p>The first two queue the session. The third tells the session, with each prompt, how to mark a decision, a correction or a lesson; it reads and stores nothing. Other hooks are kept. The hook settings file is backed up before changes.</p>
+              <p>The first two queue the session. The third tells the session, with each prompt, that Lore memory is on and where marking is explained; it reads and stores nothing. Other hooks are kept. The hook settings file is backed up before changes.</p>
             </div>
           </div>
         )}
