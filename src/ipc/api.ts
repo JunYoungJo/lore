@@ -30,6 +30,11 @@ export const startCleanup = (targets: import("./contract").CleanupTarget[]): Pro
 export const stopCleanup = (): Promise<void> => invoke("stop_cleanup");
 export const undoCleanup = (folder: string): Promise<string | null> => invoke("undo_cleanup", { folder });
 export const setAutoCleanup = (enabled: boolean): Promise<void> => invoke("set_auto_cleanup", { enabled });
+/** Resolve to a note when the search index could not be refreshed; the notes moved either way. */
+export const moveFolder = (from: string, to: string): Promise<string | null> => invoke("move_folder", { from, to });
+/** Resolve to a note when the search index could not be refreshed; the notes are deleted either way. */
+export const deleteFolder = (folder: string): Promise<string | null> => invoke("delete_folder", { folder });
+export const keepFolder = (folder: string): Promise<void> => invoke("keep_folder", { folder });
 export const openReview = (): Promise<void> => invoke("open_review");
 export const beginReview = (): Promise<void> => invoke("begin_review");
 export const endReview = (): Promise<void> => invoke("end_review");

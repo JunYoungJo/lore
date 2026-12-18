@@ -199,6 +199,7 @@ impl Queue {
             );",
         )?;
         connection.execute_batch(crate::candidate::TABLES)?;
+        connection.execute_batch(crate::folders::TABLE)?;
         Ok(Self { connection })
     }
 

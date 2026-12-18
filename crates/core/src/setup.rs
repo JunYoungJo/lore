@@ -19,7 +19,7 @@ const RULES: &str = "<!-- lore-memory:start -->
   - `practice`: how the user wants you to work with them and on their machine: when to ask, how to report, what to clean up, delete or run.
   - `rule`: what all work (code, screens, docs, commits, PRs, releases) must follow, not one feature only.
 - Not kept, even when the user decided it: how one feature or screen is built (its behavior, name, layout, its own constraints, plans to remove it); what the product is; the progress, next steps and open questions of this work.
-- Notes are not edited directly; a change to a note is marked with --updates or --retires.
+- Notes are not edited directly; a change to a note is marked: with --updates or --retires when a statement changes or ends it, with `remove` when a note or part of it is wrong and nothing replaces it or it is not something Lore keeps, and with `share` when a project note or part of it holds in every project.
 <!-- lore-memory:end -->";
 const SKILL: &str = include_str!("lore-memory/SKILL.md");
 

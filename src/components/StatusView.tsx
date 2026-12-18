@@ -8,6 +8,8 @@ import {
   FileDiff,
   FileText,
   FileX,
+  FolderInput,
+  FolderX,
   GitCompare,
   Inbox,
   ListChecks,
@@ -40,6 +42,8 @@ const KINDS: Partial<Record<ActivityKind, { glyph: LucideIcon; tint: Tint; label
   cleaned: { glyph: Eraser, tint: "green", label: "Nothing to clean up", tone: "" },
   cleanup_failed: { glyph: CircleAlert, tint: "red", label: "Cleanup failed", tone: "danger" },
   cleanup_undone: { glyph: Undo2, tint: "neutral", label: "Cleanup undone", tone: "" },
+  folder_moved: { glyph: FolderInput, tint: "neutral", label: "Notes moved", tone: "" },
+  folder_deleted: { glyph: FolderX, tint: "neutral", label: "Notes deleted", tone: "" },
 };
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -268,6 +272,29 @@ function tasks(snapshot: Snapshot, now: number, showQueue: (focus: QueueGroup) =
       tint: "blue",
       title: `${plural(due.length, "folder")} to clean up`,
       detail: `Many notes changed in ${due.length > 2 ? `${named.join(", ")} and ${due.length - 2} more` : named.join(" and ")}`,
+      action: "Open",
+      run: () => void api.openCleanup(),
+    });
+  }
+  // A repository that was deleted or renamed leaves its notes where no session finds them.
+  const orphaned = snapshot.orphanedFolders ?? [];
+  if (orphaned.length > 0) {
+    const [first] = orphaned;
+    const detail =
+      orphaned.length === 1
+        ? first.renamedTo
+          ? `The repository of ${first.name} is now ${first.renamedTo}`
+          : `The repository of ${first.name} is gone from this PC`
+        : `The repositories of ${orphaned
+            .slice(0, 2)
+            .map((folder) => folder.name)
+            .join(orphaned.length > 2 ? ", " : " and ")}${orphaned.length > 2 ? ` and ${orphaned.length - 2} more` : ""} are gone from this PC`;
+    list.push({
+      key: "orphaned",
+      glyph: FolderX,
+      tint: "amber",
+      title: orphaned.length === 1 ? "1 notes folder without its repository" : `${orphaned.length} notes folders without their repository`,
+      detail,
       action: "Open",
       run: () => void api.openCleanup(),
     });

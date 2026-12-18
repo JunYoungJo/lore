@@ -195,6 +195,51 @@ describe("candidates window", () => {
     expect(detail()).toHaveTextContent("If part of the note still holds, that part is kept and only the rest is removed.");
   });
 
+  it("shows a removal or a share as a change to a note with the reason for it, not as something to remember", async () => {
+    const wrong = candidate(7, {
+      kind: "remove",
+      text: "빌드를 막은 것은 방화벽이 아니라 프록시였다.",
+      evidence: [{ ref: "t4", quote: "빌드를 막은 것은 방화벽이 아니라 프록시였다.", speaker: "agent", at: "" }],
+      relation: { type: "named", note: "projects/lore/build-server.md", title: "빌드 서버", quotes: ["방화벽이 막는다."] },
+    });
+    const outOfScope = candidate(8, { kind: "remove", text: "기능 하나의 화면 배치라 남길 내용이 아니다.", relation: { type: "named", note: "projects/lore/candidates-layout.md", title: "후보 창 배치", quotes: [] } });
+    const everywhere = candidate(9, { kind: "share", scope: "common", text: "상태를 먼저 답하는 방식은 모든 프로젝트에 적용된다.", relation: { type: "named", note: "projects/lore/reporting.md", title: "보고 방식", quotes: [] } });
+    const passages = candidate(10, { kind: "share", scope: "common", text: "이 두 줄은 다른 프로젝트에도 맞다.", relation: { type: "named", note: "projects/lore/reporting.md", title: "보고 방식", quotes: ["상태를 먼저 말한다.", "확인한 것만 확인했다고 말한다."] } });
+    await open(snapshot({ waiting: [wrong, outOfScope, everywhere, passages] }));
+    const rows = rowsOf();
+    expect(rows.map((item) => item.querySelector(".cand-kind")?.textContent)).toEqual(["Remove", "Remove", "Share", "Share"]);
+    expect(rows[0]).toHaveTextContent("Removes from a note");
+    expect(rows[1]).toHaveTextContent("Deletes a note");
+    expect(rows[2]).toHaveTextContent("Moves a note to all projects");
+    expect(rows[3]).toHaveTextContent("Moves passages to all projects");
+    // The sentence is why, and approving takes out exactly the passages shown.
+    expect(detail()).toHaveTextContent("Why");
+    expect(detail()).not.toHaveTextContent("Sentence to remember");
+    expect(detail()).toHaveTextContent("빌드 서버");
+    expect(detail()).toHaveTextContent("방화벽이 막는다.");
+    expect(detail()).toHaveTextContent("This passage is taken out word for word. The rest of the note stays as it is.");
+    expect(detail()).toHaveTextContent("The agent proposed this; nothing you said is attached.");
+    expect(within(detail()).queryByRole("radiogroup", { name: "Applies to" })).not.toBeInTheDocument();
+    await userEvent.click(row(outOfScope));
+    expect(detail()).toHaveTextContent("The whole note is deleted.");
+    await userEvent.click(row(everywhere));
+    expect(detail()).toHaveTextContent("The note moves as it is, with its sources, into the shared notes (common).");
+    await userEvent.click(row(passages));
+    expect(detail()).toHaveTextContent("These 2 passages leave the note for the shared notes (common), with their sources.");
+    await userEvent.click(within(detail()).getByRole("button", { name: "Open projects/lore/reporting.md" }));
+    expect(api.openNote).toHaveBeenCalledWith("projects/lore/reporting.md");
+  });
+
+  it("lists a note that a share moved, with where it was", async () => {
+    const moved = batch(9, { candidates: 1, result: { summary: "Applied 1 share.", notes: [{ path: "common/reporting.md", action: "moved", items: ["모든 프로젝트에 맞다."], from: "projects/lore/reporting.md" }] } });
+    await open(snapshot({ waiting: [], applied: [moved] }));
+    await writtenTab();
+    const result = screen.getByRole("region", { name: "Written for lore" });
+    expect(result).toHaveTextContent("1 candidate into 1 note");
+    expect(result).toHaveTextContent("Moved");
+    expect(result).toHaveTextContent("projects/lore/reporting.md → common/reporting.md");
+  });
+
   it("says when the evidence is the agent's words and not the user's", async () => {
     await open();
     await userEvent.click(row(FACT));

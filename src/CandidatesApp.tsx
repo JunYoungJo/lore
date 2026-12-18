@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronUp, FileCheck2, FileText, FileX, LoaderCircle, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronUp, FileCheck2, FileText, FileX, LoaderCircle, Pencil, Plus, Share2, Trash2, TriangleAlert } from "lucide-react";
 
 import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
@@ -11,11 +11,21 @@ import { ConfirmCard } from "@/ui/ConfirmCard";
 import { useNow } from "@/useNow";
 
 const DAY = 86_400;
-const KIND: Record<CandidateKind, string> = { fact: "Fact", practice: "Practice", rule: "Rule" };
-const ACTION: Record<NoteResult["action"], string> = { created: "New note", edited: "Edited", removed: "Removed", proposed: "To review", unchanged: "Already there" };
+const KIND: Record<CandidateKind, string> = { fact: "Fact", practice: "Practice", rule: "Rule", remove: "Remove", share: "Share" };
+const ACTION: Record<NoteResult["action"], string> = { created: "New note", edited: "Edited", removed: "Removed", proposed: "To review", unchanged: "Already there", moved: "Moved" };
 
 /** The notes a batch wrote or deleted. The others it only names: one already said a sentence, or a change to it waits for the user. */
-const written = (notes: NoteResult[]) => notes.filter((note) => note.action === "created" || note.action === "edited" || note.action === "removed");
+const written = (notes: NoteResult[]) => notes.filter((note) => note.action === "created" || note.action === "edited" || note.action === "removed" || note.action === "moved");
+
+/** A change to the notes that carries no statement of its own: its text says why. */
+const isChange = (candidate: Candidate) => candidate.kind === "remove" || candidate.kind === "share";
+
+/** What approving a removal or a share does, in a few words. */
+function changeLabel(candidate: Candidate): string {
+  const whole = candidate.relation.quotes.length === 0;
+  if (candidate.kind === "share") return whole ? "Moves a note to all projects" : "Moves passages to all projects";
+  return whole ? "Deletes a note" : "Removes from a note";
+}
 
 type Tab = "review" | "written";
 /** What the user decided for a candidate in this window. Nothing reaches the app until the decisions are applied. */
@@ -78,6 +88,18 @@ function StateIcon({ state, labelled = false }: { state: State; labelled?: boole
 
 function About({ candidate, snapshot }: { candidate: Candidate; snapshot: CandidatesSnapshot }) {
   const parts: ReactNode[] = [];
+  if (isChange(candidate)) {
+    const label = changeLabel(candidate);
+    parts.push(
+      label === "Deletes a note" ? (
+        <span key="deletes" className="cand-deletes">
+          {label}
+        </span>
+      ) : (
+        label
+      ),
+    );
+  }
   if (candidate.relation.type === "new" && candidate.scope === "common") parts.push("All projects");
   if (candidate.relation.type === "differs") parts.push("Edits a note");
   if (candidate.relation.type === "obsolete")
@@ -142,7 +164,7 @@ function Sentence({ candidate, editing, onStart, onFinish }: { candidate: Candid
   return (
     <section className="cand-sec first">
       <div className="cand-sec-head">
-        Sentence to remember
+        {isChange(candidate) ? "Why" : "Sentence to remember"}
         {editing ? (
           // The field would lose focus to the button and save on blur first; keeping focus lets the click save once.
           <button type="button" className="cand-edit-link" onMouseDown={(event) => event.preventDefault()} onClick={() => onFinish(text)}>
@@ -160,7 +182,7 @@ function Sentence({ candidate, editing, onStart, onFinish }: { candidate: Candid
             ref={field}
             className="cand-sentence-edit"
             rows={1}
-            aria-label="Sentence to remember"
+            aria-label={isChange(candidate) ? "Why" : "Sentence to remember"}
             value={text}
             onChange={(event) => {
               setText(event.target.value);
@@ -215,8 +237,46 @@ function ScopeChoice({ candidate, onChange }: { candidate: Candidate; onChange: 
   );
 }
 
+/** The note a removal or a share acts on, and what approving does to it. */
+function ChangeOutcome({ candidate }: { candidate: Candidate }) {
+  const { relation } = candidate;
+  const whole = relation.quotes.length === 0;
+  const one = relation.quotes.length === 1;
+  const sharing = candidate.kind === "share";
+  const deleting = !sharing && whole;
+  const line = sharing
+    ? whole
+      ? "The note moves as it is, with its sources, into the shared notes (common). Sessions of every project read it."
+      : `${one ? "This passage leaves" : `These ${relation.quotes.length} passages leave`} the note for the shared notes (common), with ${one ? "its" : "their"} sources. Sessions of every project read ${one ? "it" : "them"}.`
+    : whole
+      ? "The whole note is deleted. Nothing of it is written anywhere else."
+      : `${one ? "This passage is" : `These ${relation.quotes.length} passages are`} taken out word for word. The rest of the note stays as it is.`;
+  return (
+    <div className={`cand-outcome${deleting ? " delete" : ""}`}>
+      <div className="cand-outcome-head">
+        {sharing ? <Share2 size={16} strokeWidth={2} /> : <Trash2 size={16} strokeWidth={2} />}
+        {changeLabel(candidate)}
+      </div>
+      <button type="button" className="cleanup-note-row open cand-outcome-note" title={relation.note} aria-label={`Open ${relation.note}`} onClick={() => void api.openNote(relation.note)}>
+        <FileText size={14} strokeWidth={1.9} />
+        <span className="cleanup-note-main">
+          <span className="cleanup-note-name">{relation.title || relation.note}</span>
+          <span className="cleanup-note-why mono">{relation.note}</span>
+        </span>
+      </button>
+      {relation.quotes.map((quote) => (
+        <blockquote key={quote} className="cand-passage">
+          {quote}
+        </blockquote>
+      ))}
+      <p className="cand-outcome-line">{line}</p>
+    </div>
+  );
+}
+
 function Outcome({ candidate, onScope }: { candidate: Candidate; onScope: (scope: CandidateScope) => void }) {
   const { relation } = candidate;
+  if (isChange(candidate)) return <ChangeOutcome candidate={candidate} />;
   if (relation.type !== "differs" && relation.type !== "obsolete") {
     return (
       <div className="cand-outcome">
@@ -310,7 +370,8 @@ function Detail({ candidate, snapshot, now, state, position, count, editing, onS
               {quote.quote}
             </blockquote>
           ))}
-          {fromAgent && <p className="cand-help">The agent found this; nothing you said is attached. The note says it is the agent’s finding.</p>}
+          {fromAgent && !isChange(candidate) && <p className="cand-help">The agent found this; nothing you said is attached. The note says it is the agent’s finding.</p>}
+          {fromAgent && isChange(candidate) && <p className="cand-help">The agent proposed this; nothing you said is attached.</p>}
         </section>
 
         <section className="cand-sec">
@@ -423,6 +484,11 @@ function NoteResults({ notes }: { notes: NoteResult[] }) {
                 <FileX size={13} strokeWidth={1.9} />
                 {note.path}
               </span>
+            ) : note.action === "moved" ? (
+              <button type="button" className="cand-result-path" title={`${note.from ?? ""} → ${note.path}`} aria-label={`Open ${note.path}`} onClick={() => void api.openNote(note.path)}>
+                <FileText size={13} strokeWidth={1.9} />
+                {note.from ? `${note.from} → ${note.path}` : note.path}
+              </button>
             ) : (
               <button type="button" className="cand-result-path" title={note.path} aria-label={`Open ${note.path}`} onClick={() => void api.openNote(note.path)}>
                 <FileText size={13} strokeWidth={1.9} />
@@ -670,7 +736,7 @@ export function CandidatesApp() {
   };
 
   const changeScope = (scope: CandidateScope) => {
-    if (!viewed || viewed.relation.type === "differs" || viewed.relation.type === "obsolete" || viewed.scope === scope) return;
+    if (!viewed || viewed.relation.type !== "new" || viewed.scope === scope) return;
     void act(() => api.editCandidate(viewed.id, null, scope));
   };
 

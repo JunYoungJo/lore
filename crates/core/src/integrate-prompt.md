@@ -26,6 +26,8 @@ Each entry of `approved` has an `id`, a `kind`, the `text` the user approved, wh
 - `said_by` `agent` with `user_approved` true: the assistant proposed or found it, and the user approved or confirmed it in the session. The reasons in `text` are then the assistant's.
 - `said_by` `agent` with `user_approved` false: the assistant's finding, which the user did not confirm in the session.
 
+An entry of `kind` `share` is not a new statement. Its `text` is passages of the project note `from`, which the user decided every project should read; `reason` says why, and `from_sources` is the Sources list of `from`. Bring the passages into a note under `common/` as you would a statement whose `scope` is `common`, keeping whose words they are as `from` says it: add them to the shared note about the same topic, or create one; when a shared note already states them, list it in `stated`. Name `from` in that change's `sources_from`, with the lines of `from_sources` the passages rest on, copied as they read, or with no lines when all of them do. Do not change `from` for this entry: the program takes the passages out of it once they are in the shared note.
+
 - Carry the meaning of `text` into the note exactly. Do not widen it into a general rule, do not narrow it, and add no reason, condition or consequence that the text does not state. You may change its wording so that it fits the note.
 - Say whose it is, once, where it matters: that the user said it and on which day; that the assistant proposed it and the user approved it on that day; or that it is the assistant's finding, confirmed by the user or not. Never present what the assistant proposed or found as something the user said. Write these labels in the note's language.
 
@@ -52,6 +54,7 @@ Each note covers one topic a future agent would search for (a tool or system, a 
 - When an approved statement changes what such a note says (the note states the opposite, a rule the statement replaces, a cause that turned out to be wrong) or ends what it is about, list that note in `followups`: `change` `updates` or `retires`, one to three passages of it that the statement changes or ends in `quotes`, and the statement in `basis`. Look for such notes in the folder the statement's `scope` names. A note in `followups` gets no change in this answer. The statement itself still goes where it belongs: into a note about its topic, unless the note in `followups` is the only place it belongs, in which case the followup is enough.
 - When a note already states an approved statement and the statement adds no fact, reason or scope to it, list that note in `stated` with one to three passages of it that state it, and write nothing for that statement. A note under `common/` states it for this project as well; a statement whose `scope` is `common` is stated only by a note under `common/`.
 - Change existing text only as far as the approved statements require. Do not restyle or shorten the rest of a note.
+- `leaving` lists the notes this batch removes, or moves into `common/`, as a whole; the program does that. Leave them out of your answer: do not change, remove, list or quote them.
 
 File names are lowercase English words joined by hyphens that name the topic, not the date or the session. Do not create a note whose topic an existing note already has: add to that note instead.
 
@@ -64,7 +67,7 @@ Write titles, note bodies, edit text and `summary` in the language the approved 
 Return one JSON object that matches the schema.
 
 - `summary`: one sentence, in the language of the approved statements, for the app's list of what was recorded.
-- `changes`: one entry per note to create or edit, with `path`, `title`, `body`, `edits` and `basis`.
+- `changes`: one entry per note to create or edit, with `path`, `title`, `body`, `edits`, `basis` and `sources_from`. `sources_from` is empty unless the basis has a `share` entry; then it names that entry's `from` note with the Sources lines its passages rest on.
 - `removals`: one entry per note to delete, with `path`, a one-sentence `reason` and `basis`.
 - `followups`: one entry per note whose words a statement changes or ends but that no `relation` names, with `path`, `change`, `quotes` and `basis`. Usually empty.
 - `stated`: one entry per note that already states a statement, with `path`, `quotes` and `basis`. Usually empty.

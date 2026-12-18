@@ -21,7 +21,8 @@ pub const PROMPT: &str = include_str!("cleanup-prompt.md");
 /// How much note text one call is responsible for. A folder with more is cleaned in several
 /// calls. The model also reads, in the same call, the notes it compares these with.
 pub const ASSIGNED_CHARS: usize = 40_000;
-const COMMON: &str = "common";
+/// The name the shared folder goes by among the folders.
+pub const COMMON: &str = "common";
 
 /// The folder to tidy: a project's notes, or the shared ones. A project can take in the notes
 /// of other project folders, such as the one it had under an earlier name.

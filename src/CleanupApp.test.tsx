@@ -11,6 +11,9 @@ const api = vi.hoisted(() => ({
   startCleanup: vi.fn(),
   stopCleanup: vi.fn(),
   undoCleanup: vi.fn(),
+  moveFolder: vi.fn(),
+  deleteFolder: vi.fn(),
+  keepFolder: vi.fn(),
   openNote: vi.fn(),
   openReview: vi.fn(),
   onStateChanged: vi.fn((handler: () => void) => {
@@ -54,6 +57,7 @@ function cleanup(overrides: Partial<CleanupSnapshot> = {}): CleanupSnapshot {
       folder("tc-ctf", { notes: 8, fresh: 2, last: { at: NOW - 90_000, kind: "undone", commit: null, summary: "", changed: [], removed: [], moved: [] } }),
       folder("wevrel", { notes: 15, fresh: 15, due: true, failedAt: NOW - 600, failure: "The model timed out." }),
     ],
+    repositories: {},
     run: null,
     blocked: null,
     auto: false,
@@ -76,6 +80,9 @@ beforeEach(() => {
   api.startCleanup.mockResolvedValue(undefined);
   api.stopCleanup.mockResolvedValue(undefined);
   api.undoCleanup.mockResolvedValue(null);
+  api.moveFolder.mockResolvedValue(null);
+  api.deleteFolder.mockResolvedValue(null);
+  api.keepFolder.mockResolvedValue(undefined);
 });
 
 describe("CleanupApp", () => {
@@ -226,6 +233,67 @@ describe("CleanupApp", () => {
     await act(async () => listeners.forEach((listener) => listener()));
     expect(await screen.findByRole("button", { name: "Clean up 1 folder" })).toBeInTheDocument();
     expect(within(row("lore")).getByRole("checkbox")).not.toBeChecked();
+  });
+
+  describe("a project folder whose repository is gone", () => {
+    const gone = (renamedTo: string | null) =>
+      cleanup({
+        repositories: {
+          "tc-ctf": { checkouts: [{ root: "/src/tc-ctf", seenAt: NOW - 86_400, present: false }], gone: true, renamedTo },
+          lore: { checkouts: [{ root: "/src/lore", seenAt: NOW - 60, present: true }], gone: false, renamedTo: null },
+        },
+      });
+
+    it("is marked in the list and offers to move its notes to the project its sessions use now", async () => {
+      await open(gone("tc-ctf-2"));
+      expect(within(row("tc-ctf")).getByText("No repository")).toBeInTheDocument();
+      expect(within(row("lore")).queryByText("No repository")).not.toBeInTheDocument();
+      await userEvent.click(within(row("tc-ctf")).getByRole("button", { name: "tc-ctf" }));
+      const repository = screen.getByRole("region", { name: "Repository" });
+      expect(repository).toHaveTextContent("/src/tc-ctf");
+      expect(repository).toHaveTextContent("Its sessions now belong to tc-ctf-2");
+      await userEvent.click(within(repository).getByRole("button", { name: "Move notes to tc-ctf-2" }));
+      expect(api.moveFolder).toHaveBeenCalledWith("tc-ctf", "tc-ctf-2");
+      expect(await screen.findByText("The notes of tc-ctf moved to tc-ctf-2.")).toBeInTheDocument();
+    });
+
+    it("keeps its notes, moves them to a folder the user names, or deletes them after asking", async () => {
+      await open(gone(null));
+      await userEvent.click(within(row("tc-ctf")).getByRole("button", { name: "tc-ctf" }));
+      const repository = () => screen.getByRole("region", { name: "Repository" });
+      expect(repository()).toHaveTextContent("No session on this PC finds these notes now.");
+      await userEvent.click(within(repository()).getByRole("button", { name: "Keep notes" }));
+      expect(api.keepFolder).toHaveBeenCalledWith("tc-ctf");
+
+      await userEvent.click(within(repository()).getByRole("button", { name: "Move to another folder…" }));
+      const target = within(repository()).getByRole("combobox", { name: "Project ID to move to" });
+      const move = within(repository()).getByRole("button", { name: "Move notes" });
+      await userEvent.type(target, "Bad Name");
+      expect(move).toBeDisabled();
+      // The shared folder is reached by sharing notes, not by moving a project folder.
+      await userEvent.clear(target);
+      await userEvent.type(target, "common");
+      expect(move).toBeDisabled();
+      await userEvent.clear(target);
+      await userEvent.type(target, "ctf");
+      await userEvent.click(move);
+      expect(api.moveFolder).toHaveBeenCalledWith("tc-ctf", "ctf");
+
+      await userEvent.click(within(row("tc-ctf")).getByRole("button", { name: "tc-ctf" }));
+      await userEvent.click(within(repository()).getByRole("button", { name: "Delete notes…" }));
+      expect(api.deleteFolder).not.toHaveBeenCalled();
+      await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete notes" }));
+      expect(api.deleteFolder).toHaveBeenCalledWith("tc-ctf");
+    });
+
+    it("is not a question for a folder whose repository is here, which still offers the same actions further down", async () => {
+      await open(gone(null));
+      await userEvent.click(within(row("lore")).getByRole("button", { name: "lore" }));
+      const repository = screen.getByRole("region", { name: "Repository" });
+      expect(repository).toHaveTextContent("/src/lore");
+      expect(within(repository).queryByRole("button", { name: "Keep notes" })).not.toBeInTheDocument();
+      expect(within(repository).getByRole("button", { name: "Delete notes…" })).toBeInTheDocument();
+    });
   });
 
   it("reports a failed request", async () => {

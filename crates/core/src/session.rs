@@ -16,6 +16,8 @@ pub struct Session {
     pub provider: Provider,
     pub parsed: Parsed,
     pub project: String,
+    /// The root of the repository the session worked in, on this PC.
+    pub root: PathBuf,
     pub end_line: usize,
     pub end_hash: String,
     /// What the session marked in this step, with what it replaced and withdrew applied.
@@ -68,7 +70,7 @@ pub fn read(job: &Job, recorder_workdir: &Path) -> Result<Reading> {
         return Ok(Reading::AgentOnly { end_line, end_hash });
     }
     let marks = resolve(&placed);
-    Ok(Reading::Ready(Box::new(Session { transcript, provider: job.provider, parsed, project: repository.name, end_line, end_hash, marks })))
+    Ok(Reading::Ready(Box::new(Session { transcript, provider: job.provider, parsed, project: repository.name, root: repository.root, end_line, end_hash, marks })))
 }
 
 // The worker stores the project and session id only when it starts a job, so a job still waiting is identified from its transcript.

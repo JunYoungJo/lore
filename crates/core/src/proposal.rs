@@ -133,10 +133,12 @@ pub fn without_sources(note: &str) -> String {
     }
 }
 
-/// A digest of a note as a model and the user are shown it, without the source list. Two
-/// notes with the same digest read the same.
+/// A digest of a note as the user reads it: its title and body, without the front matter and the
+/// source list, which the program owns. Two notes with the same digest read the same; a note
+/// moved to another folder, whose front matter names that folder, still reads the same.
 pub fn body_digest(note: &str) -> String {
-    crate::transcript::digest(without_sources(note).as_bytes())
+    let parts = split_note(note);
+    crate::transcript::digest(format!("{}\n{}", parts.title.trim(), parts.body.trim()).as_bytes())
 }
 
 /// The folder of a note path, as a prefix: "common/" or "projects/<name>/".
@@ -420,6 +422,127 @@ pub fn summary_with_log(summary: &str, log: &[String]) -> String {
 /// The lines of a note's source list, which the program owns.
 pub fn source_lines(note: &str) -> Vec<String> {
     split_note(note).sources
+}
+
+/// How often `passage` occurs in the body of `note`: below its title and above its Sources. Only
+/// there can a passage be taken out; the front matter, the title and the Sources belong to the
+/// program.
+pub fn occurrences_in_body(note: &str, passage: &str) -> usize {
+    let passage = passage.replace("\r\n", "\n");
+    let passage = passage.trim();
+    if passage.is_empty() {
+        return 0;
+    }
+    split_note(note).body.matches(passage).count()
+}
+
+/// Two of `passages` that share words of the body of `note`, when any do. Taking out one of them
+/// would leave the other unfound, and part of it in the note.
+pub fn overlapping<'a>(note: &str, passages: &'a [String]) -> Option<(&'a str, &'a str)> {
+    let body = split_note(note).body;
+    let mut spans: Vec<(usize, usize, &str)> = passages
+        .iter()
+        .filter_map(|passage| {
+            let passage = passage.as_str();
+            let found = body.find(passage.replace("\r\n", "\n").trim())?;
+            Some((found, found + passage.replace("\r\n", "\n").trim().len(), passage))
+        })
+        .collect();
+    spans.sort();
+    spans.windows(2).find(|pair| pair[1].0 < pair[0].1).map(|pair| (pair[0].2, pair[1].2))
+}
+
+/// What became of a note when passages were taken out of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// None of the passages was there any more.
+    Unchanged,
+    /// The note as it reads without them.
+    Edited(String),
+    /// Nothing of the body is left.
+    Emptied,
+}
+
+/// A line that holds nothing once a passage left it: blank, or a bare list marker.
+fn left_empty(line: &str) -> bool {
+    let line = line.trim();
+    let bare_number = line.strip_suffix('.').is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    line.is_empty() || matches!(line, "-" | "*" | "+") || bare_number
+}
+
+/// `body` without `passage`, which it holds once. Only where the passage was is tidied: the line
+/// it leaves empty or with a bare list marker goes, two blank lines that then meet become one, and
+/// the `## ` section it leaves without content goes with its heading. The rest stays as written.
+fn take_out(body: &str, passage: &str) -> String {
+    let at = body.find(passage).unwrap_or_default();
+    let end = at + passage.len();
+    let (first, last) = (body[..at].matches('\n').count(), body[..end].matches('\n').count());
+    let line_start = body[..at].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = body[end..].find('\n').map_or(body.len(), |index| end + index);
+    let (before, after) = (&body[line_start..at], &body[end..line_end]);
+    // Two words that the passage separated are separated by one space, not two, and a line does
+    // not start or end with the space the passage left.
+    let merged = if after.trim().is_empty() {
+        before.trim_end().to_string()
+    } else if before.is_empty() {
+        after.trim_start().to_string()
+    } else if before.ends_with(' ') && after.starts_with(' ') {
+        format!("{before}{}", &after[1..])
+    } else {
+        format!("{before}{after}")
+    };
+    let all: Vec<&str> = body.split('\n').collect();
+    let mut lines: Vec<String> = all[..first].iter().map(|line| line.to_string()).chain(std::iter::once(merged)).chain(all[last + 1..].iter().map(|line| line.to_string())).collect();
+    let blank = |lines: &[String], index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
+    if !left_empty(&lines[first]) {
+        return lines.join("\n");
+    }
+    lines.remove(first);
+    if (first == 0 || blank(&lines, first - 1)) && blank(&lines, first) {
+        lines.remove(first);
+    }
+    // The section the passage was in, when nothing of it is left.
+    if let Some(heading) = lines[..first.min(lines.len())].iter().rposition(|line| line.starts_with("## ")) {
+        let end = lines[heading + 1..].iter().position(|line| line.starts_with("## ")).map_or(lines.len(), |offset| heading + 1 + offset);
+        if (heading + 1..end).all(|index| blank(&lines, index)) {
+            lines.drain(heading..end);
+        }
+    }
+    lines.join("\n")
+}
+
+/// The note without `passages`, each copied word for word from its body. A passage that is no
+/// longer there is passed over; one that occurs more than once is refused, since which one was
+/// meant cannot be told. The front matter, the title and the Sources stay as they are.
+pub fn without_passages(note: &str, passages: &[String], path: &str) -> Result<Taken> {
+    let parts = split_note(note);
+    let mut body = parts.body.clone();
+    let mut removed = false;
+    for passage in passages {
+        let passage = passage.replace("\r\n", "\n");
+        let passage = passage.trim();
+        if passage.is_empty() {
+            continue;
+        }
+        match body.matches(passage).count() {
+            0 => continue,
+            1 => {
+                body = take_out(&body, passage);
+                removed = true;
+            }
+            _ => return Err(Error::permanent(format!("The passage to take out occurs more than once in {path}: \"{}\"", passage.chars().take(80).collect::<String>()))),
+        }
+    }
+    if !removed {
+        return Ok(Taken::Unchanged);
+    }
+    if body.trim().is_empty() {
+        return Ok(Taken::Emptied);
+    }
+    let header = parts.header.map(|header| format!("---\n{header}\n---\n\n")).unwrap_or_default();
+    let title = if parts.title.is_empty() { String::new() } else { format!("# {}\n\n", parts.title) };
+    let sources = if parts.sources.is_empty() { String::new() } else { format!("{SOURCES_HEADING}{}\n", parts.sources.join("\n")) };
+    Ok(Taken::Edited(format!("{header}{title}{}\n{sources}", body.trim())))
 }
 
 /// The source lines a change takes over from the notes it names in `sources_from`.
@@ -999,5 +1122,44 @@ mod tests {
         check_snapshot(&map(&[("projects/demo/a.md", "new")]), &base, &rendered, &removed).unwrap();
         assert!(check_snapshot(&map(&[("projects/demo/a.md", "old"), ("projects/demo/gone.md", "edited")]), &base, &rendered, &removed).is_err());
         assert!(check_snapshot(&map(&[("projects/demo/gone.md", "obsolete")]), &base, &rendered, &removed).is_err());
+    }
+
+    #[test]
+    fn passages_are_taken_out_of_the_body_and_what_they_leave_behind_is_tidied() {
+        let note = "# 방침\n\n경고 팝업을 띄웁니다. 로그도 남깁니다. 장비 화면은 그대로 둡니다.\n\n## 남은 점\n\n- 로그 위치\n- 보관 기간\n\n1. 확인\n\n## Sources\n- 2026-10-02, user: \"로그도 남깁니다.\"\n";
+        let taken = |passages: &[&str]| without_passages(note, &passages.iter().map(|passage| passage.to_string()).collect::<Vec<_>>(), "projects/demo/a.md").unwrap();
+        // A sentence inside a paragraph leaves one space between its neighbours.
+        let Taken::Edited(text) = taken(&["로그도 남깁니다."]) else { panic!("expected an edit") };
+        assert!(text.starts_with("# 방침\n\n경고 팝업을 띄웁니다. 장비 화면은 그대로 둡니다.\n\n## 남은 점"), "{text}");
+        // The Sources keep the line that quotes the same words: they are not part of the body.
+        assert!(text.ends_with("## Sources\n- 2026-10-02, user: \"로그도 남깁니다.\"\n"), "{text}");
+        // A list item goes with its marker; a section left with nothing goes with its heading.
+        let Taken::Edited(text) = taken(&["로그 위치", "보관 기간", "확인"]) else { panic!("expected an edit") };
+        assert!(text.contains("둡니다.\n\n## Sources"), "{text}");
+        assert!(!text.contains("## 남은 점") && !text.contains("\n-\n"));
+        assert_eq!(taken(&["없는 문장"]), Taken::Unchanged);
+        assert_eq!(taken(&["경고 팝업을 띄웁니다. 로그도 남깁니다. 장비 화면은 그대로 둡니다.", "## 남은 점\n\n- 로그 위치\n- 보관 기간\n\n1. 확인"]), Taken::Emptied);
+        assert!(without_passages("# A\n\nSame. Same.\n", &["Same.".to_string()], "a.md").unwrap_err().message.contains("more than once"));
+        assert_eq!(occurrences_in_body(note, "로그도 남깁니다."), 1);
+        assert_eq!(occurrences_in_body(note, "# 방침"), 0);
+        // A sentence at the start or the end of a line leaves no space behind.
+        let Taken::Edited(text) = taken(&["경고 팝업을 띄웁니다."]) else { panic!("expected an edit") };
+        assert!(text.contains("\n로그도 남깁니다. 장비 화면은 그대로 둡니다.\n"), "{text}");
+        let Taken::Edited(text) = taken(&["장비 화면은 그대로 둡니다."]) else { panic!("expected an edit") };
+        assert!(text.contains("\n경고 팝업을 띄웁니다. 로그도 남깁니다.\n"), "{text}");
+    }
+
+    #[test]
+    fn taking_out_passages_leaves_the_rest_of_the_note_as_it_was_written() {
+        // Double blank lines, an empty section and a code block elsewhere are the note's own.
+        let note = "# A\n\nFirst.\n\n\nSecond. Wrong.\n\n## Empty\n\n## Code\n\n```\n## not a heading\n\n\n```\n\n## Sources\n- 2026-10-02, user: \"x\"\n";
+        let Taken::Edited(text) = without_passages(note, &["Wrong.".to_string()], "a.md").unwrap() else { panic!("expected an edit") };
+        assert_eq!(text, note.replace("Second. Wrong.", "Second."));
+        // A paragraph taken out whole leaves one blank line between its neighbours.
+        let Taken::Edited(text) = without_passages("# A\n\nOne.\n\nTwo.\n\nThree.\n", &["Two.".to_string()], "a.md").unwrap() else { panic!("expected an edit") };
+        assert_eq!(text, "# A\n\nOne.\n\nThree.\n");
+        // CRLF notes are read with LF, as every note is rendered.
+        let Taken::Edited(text) = without_passages("# A\r\n\r\nOne.\r\n\r\nTwo.\r\n", &["Two.".to_string()], "a.md").unwrap() else { panic!("expected an edit") };
+        assert_eq!(text, "# A\n\nOne.\n");
     }
 }

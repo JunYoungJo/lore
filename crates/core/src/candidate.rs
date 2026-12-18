@@ -27,21 +27,37 @@ pub enum Kind {
     Practice,
     /// What all work on the project must follow, not one feature only.
     Rule,
+    /// Not a statement: a note, or passages of it, that should not be in the notes at all. Its
+    /// text says why. Nothing of it is written into a note.
+    Remove,
+    /// Not a statement: a project note, or passages of it, that every project should read. Its
+    /// text says why. What it names moves into the shared notes.
+    Share,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Fact, Kind::Practice, Kind::Rule];
+    /// The kinds of statement a session marks to be remembered.
+    pub const STATEMENTS: [Kind; 3] = [Kind::Fact, Kind::Practice, Kind::Rule];
+    /// The kinds that change the notes without a statement of their own.
+    pub const CHANGES: [Kind; 2] = [Kind::Remove, Kind::Share];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Fact => "fact",
             Self::Practice => "practice",
             Self::Rule => "rule",
+            Self::Remove => "remove",
+            Self::Share => "share",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+        Self::STATEMENTS.into_iter().chain(Self::CHANGES).find(|kind| kind.as_str() == value)
+    }
+
+    /// A statement to remember, as opposed to a change to the notes that carries none.
+    pub fn is_statement(self) -> bool {
+        Self::STATEMENTS.contains(&self)
     }
 }
 
@@ -93,6 +109,9 @@ pub enum RelationKind {
     Differs,
     /// An existing note is about something this ends.
     Obsolete,
+    /// The note a removal or a share acts on: the passages in `quotes`, or the whole note when
+    /// there are none.
+    Named,
 }
 
 /// How a candidate stands to the notes that exist. `quotes` are passages of `note`, word for word.
@@ -254,12 +273,14 @@ pub enum NoteAction {
     Proposed,
     /// The note already says the approved sentence, so nothing was written for it.
     Unchanged,
+    /// The note was moved here as it was, from `from`.
+    Moved,
 }
 
 impl NoteAction {
     /// Whether the note was written or deleted.
     pub fn writes(self) -> bool {
-        matches!(self, Self::Created | Self::Edited | Self::Removed)
+        matches!(self, Self::Created | Self::Edited | Self::Removed | Self::Moved)
     }
 }
 
@@ -270,6 +291,9 @@ pub struct NoteResult {
     pub action: NoteAction,
     /// The approved sentences this note took in.
     pub items: Vec<String>,
+    /// Where a moved note was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// A change to a note that an approved candidate makes but did not name: it becomes a new
@@ -829,7 +853,7 @@ mod tests {
         assert_eq!((next.project.as_str(), next.candidates, next.auto), ("demo", 1, false));
         let members = queue.batch_candidates(next.id).unwrap();
         assert_eq!((members[0].text.as_str(), members[0].state), ("One.", State::Approved));
-        let result = ApplyResult { summary: "Added one decision.".into(), notes: vec![NoteResult { path: "projects/demo/a.md".into(), action: NoteAction::Created, items: vec!["One.".into()] }] };
+        let result = ApplyResult { summary: "Added one decision.".into(), notes: vec![NoteResult { path: "projects/demo/a.md".into(), action: NoteAction::Created, items: vec!["One.".into()], from: None }] };
         queue.begin_batch(next.id, "{}", 300).unwrap();
         assert!(queue.write_interrupted().unwrap());
         queue.batch_written(next.id, &result, &["projects/demo/a.md".to_string()], &[], 301).unwrap();

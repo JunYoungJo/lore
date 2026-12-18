@@ -48,6 +48,7 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     current: null,
     cleanup: null,
     cleanupDue: [],
+    orphanedFolders: [],
     counts: { ready: 1, waiting: 2, failed: 1, done: 5, skipped: 0 },
     recent: [
       { id: 4, at: 1_800_000_000, jobId: "a", provider: "claude", project: "demo-app", kind: "recorded", summary: "로그 전용으로 변경", notes: ["projects/demo-app/bg-policy.md", "projects/demo-app/log-only.md"], error: null },
@@ -434,6 +435,22 @@ describe("status view", () => {
     expect(within(attention).getByText("Many notes changed in lore, appengine and 2 more")).toBeInTheDocument();
     await userEvent.click(within(attention).getByRole("button", { name: "Open" }));
     expect(api.openCleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("says which notes folders lost their repository and opens the cleanup window for them", async () => {
+    api.getSnapshot.mockResolvedValue(calm({ orphanedFolders: [{ name: "tc-ctf", renamedTo: "tc-ctf-2" }] }));
+    const { unmount } = render(<App />);
+    let attention = await screen.findByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByText("1 notes folder without its repository")).toBeInTheDocument();
+    expect(within(attention).getByText("The repository of tc-ctf is now tc-ctf-2")).toBeInTheDocument();
+    await userEvent.click(within(attention).getByRole("button", { name: "Open" }));
+    expect(api.openCleanup).toHaveBeenCalledTimes(1);
+    unmount();
+    api.getSnapshot.mockResolvedValue(calm({ orphanedFolders: [{ name: "a", renamedTo: null }, { name: "b", renamedTo: null }, { name: "c", renamedTo: null }] }));
+    render(<App />);
+    attention = await screen.findByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByText("3 notes folders without their repository")).toBeInTheDocument();
+    expect(within(attention).getByText("The repositories of a, b and 1 more are gone from this PC")).toBeInTheDocument();
   });
 
   it("names both folders when two have grown", async () => {

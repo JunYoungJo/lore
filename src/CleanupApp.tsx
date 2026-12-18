@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Eraser, FileText, FileX, LoaderCircle, TriangleAlert } from "lucide-react";
+import { ArrowRight, Eraser, FileText, FileX, Folder, FolderInput, FolderX, LoaderCircle, TriangleAlert } from "lucide-react";
 
 import { coalesce } from "@/coalesce";
 import * as api from "@/ipc/api";
-import type { CleanupFolder, CleanupItem, CleanupLast, CleanupSnapshot } from "@/ipc/contract";
+import type { CleanupFolder, CleanupItem, CleanupLast, CleanupSnapshot, Standing } from "@/ipc/contract";
 import { fileName, relativePhrase } from "@/format";
 import { useTheme } from "@/theme";
 import { ConfirmCard } from "@/ui/ConfirmCard";
@@ -31,7 +31,7 @@ function noteLabel(path: string, folder: string): string {
   return path.startsWith(own) ? fileName(path) : path.replace(/^projects\//, "");
 }
 
-function FolderRow({ folder, item, viewing, checked, locked, onView, onCheck }: { folder: CleanupFolder; item: CleanupItem | undefined; viewing: boolean; checked: boolean; locked: boolean; onView: () => void; onCheck: (checked: boolean) => void }) {
+function FolderRow({ folder, item, gone, viewing, checked, locked, onView, onCheck }: { folder: CleanupFolder; item: CleanupItem | undefined; gone: boolean; viewing: boolean; checked: boolean; locked: boolean; onView: () => void; onCheck: (checked: boolean) => void }) {
   return (
     <li className={`review-item cleanup-row ${viewing ? "active" : ""}`} aria-label={folder.name}>
       <input type="checkbox" className="check" aria-label={`Clean up ${folder.name}`} checked={checked} disabled={locked} onChange={(event) => onCheck(event.target.checked)} />
@@ -40,6 +40,7 @@ function FolderRow({ folder, item, viewing, checked, locked, onView, onCheck }: 
           <span className="review-item-name" title={folder.name}>
             {folder.name}
           </span>
+          {gone && !item && <span className="badge cleanup-failed">No repository</span>}
           {item && (
             <span className={`badge cleanup-${item.state}`}>
               {item.state === "running" && <LoaderCircle size={11} strokeWidth={2} className="spin" />}
@@ -159,10 +160,102 @@ function grouped(snapshot: CleanupSnapshot): { title: string; folders: CleanupFo
   return [{ title: run ? "This cleanup" : "Many changed notes", folders: first }, { title: "Other folders", folders: rest }].filter((group) => group.folders.length > 0);
 }
 
-function Detail({ snapshot, folder, now, busy, onUndo, onMerge }: { snapshot: CleanupSnapshot; folder: CleanupFolder; now: number; busy: boolean; onUndo: () => void; onMerge: (into: string) => void }) {
+/** A project ID as `.lore.json` and the folder names take it. */
+const PROJECT_ID = /^[a-z0-9][a-z0-9_-]{0,99}$/;
+
+/**
+ * Where the folder's repository is on this PC, and what can be done with notes whose repository is gone: move them as
+ * they are to the folder its sessions use now, keep them, or delete them.
+ */
+function Repository({ folder, standing, others, now, busy, onMove, onDelete, onKeep }: { folder: CleanupFolder; standing: Standing | undefined; others: string[]; now: number; busy: boolean; onMove: (to: string) => void; onDelete: () => void; onKeep: () => void }) {
+  const remove = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [target, setTarget] = useState("");
+  const checkouts = standing?.checkouts ?? [];
+  const gone = standing?.gone ?? false;
+  const renamedTo = standing?.renamedTo ?? null;
+  // `common` is the shared folder, which a project folder cannot become.
+  const valid = PROJECT_ID.test(target) && target !== folder.name && target !== COMMON;
+  return (
+    <section className="cleanup-repository" aria-label="Repository">
+      <div className="cleanup-eyebrow">Repository on this PC</div>
+      {checkouts.length === 0 ? (
+        <p className="cleanup-line">No session of {folder.name} was read on this PC.</p>
+      ) : (
+        checkouts.map((checkout) => (
+          <div key={checkout.root} className={`cleanup-note-row${checkout.present ? "" : " gone"}`} title={checkout.root}>
+            {checkout.present ? <Folder size={14} strokeWidth={1.9} /> : <FolderX size={14} strokeWidth={1.9} />}
+            <div className="cleanup-note-main">
+              <span className="cleanup-note-name mono">{checkout.root}</span>
+              <span className="cleanup-note-why">
+                {checkout.present ? "Here" : "Gone, or its sessions belong to another project now"} · last session {relativePhrase(checkout.seenAt, now)}
+              </span>
+            </div>
+          </div>
+        ))
+      )}
+      {gone && (
+        <p className="cleanup-line">
+          {renamedTo
+            ? `Its sessions now belong to ${renamedTo}, so they no longer find these notes. Move the notes there, as they are.`
+            : "No session on this PC finds these notes now. Keep them for a repository that comes back, move them to the folder it uses now, or delete them."}
+        </p>
+      )}
+      <div className="cleanup-repository-actions">
+        {renamedTo && (
+          <button type="button" className="pill primary" disabled={busy} onClick={() => onMove(renamedTo)}>
+            <FolderInput size={13} strokeWidth={1.9} />
+            Move notes to {renamedTo}
+          </button>
+        )}
+        <button type="button" className="pill ghost" disabled={busy} aria-expanded={moving} onClick={() => setMoving(!moving)}>
+          Move to another folder…
+        </button>
+        <button ref={remove} type="button" className="pill danger" disabled={busy} aria-expanded={confirming} onClick={() => setConfirming(!confirming)}>
+          Delete notes…
+        </button>
+        {gone && (
+          <button type="button" className="pill ghost" disabled={busy} onClick={onKeep}>
+            Keep notes
+          </button>
+        )}
+      </div>
+      {moving && (
+        <fieldset className="cleanup-merge" aria-label="Move to another folder">
+          <p className="cleanup-hint">The {plural(folder.notes, "note")} move as they are into the folder of the project ID you name. A note whose file name is taken there gets {folder.name} added to its name.</p>
+          <div className="cleanup-merge-row">
+            <input className="input" list="cleanup-move-targets" aria-label="Project ID to move to" placeholder="project ID" value={target} onChange={(event) => setTarget(event.target.value.trim())} />
+            <datalist id="cleanup-move-targets">
+              {others.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+            <button type="button" className="pill ghost" disabled={busy || !valid} onClick={() => onMove(target)}>
+              Move notes
+            </button>
+          </div>
+        </fieldset>
+      )}
+      {confirming && (
+        <ConfirmCard
+          anchor={remove}
+          label="Delete notes confirmation"
+          message={`Delete the ${plural(folder.notes, "note")} of ${folder.name}? They are removed in one commit, which other PCs receive with the next sync. Reverting that commit brings them back.`}
+          action="Delete notes"
+          onConfirm={onDelete}
+          onClose={() => setConfirming(false)}
+        />
+      )}
+    </section>
+  );
+}
+
+function Detail({ snapshot, folder, now, busy, onUndo, onMerge, onMove, onDelete, onKeep }: { snapshot: CleanupSnapshot; folder: CleanupFolder; now: number; busy: boolean; onUndo: () => void; onMerge: (into: string) => void; onMove: (to: string) => void; onDelete: () => void; onKeep: () => void }) {
   // Merging is rare, so its form stays closed until it is asked for.
   const [merging, setMerging] = useState(false);
   const projects = snapshot.folders.filter((other) => other.name !== COMMON && other.name !== folder.name);
+  const repository = snapshot.repositories?.[folder.name];
   return (
     <section className="cleanup-detail" aria-label={folder.name}>
       <div className="cleanup-detail-head">
@@ -179,6 +272,9 @@ function Detail({ snapshot, folder, now, busy, onUndo, onMerge }: { snapshot: Cl
             {folder.failure}
           </span>
         </div>
+      )}
+      {folder.name !== COMMON && repository?.gone && (
+        <Repository folder={folder} standing={repository} others={projects.map((other) => other.name)} now={now} busy={busy} onMove={onMove} onDelete={onDelete} onKeep={onKeep} />
       )}
       {folder.checkedAt !== null && <p className="cleanup-line">Looked at {relativePhrase(folder.checkedAt, now)}: nothing needed changing.</p>}
       {folder.last ? (
@@ -200,6 +296,9 @@ function Detail({ snapshot, folder, now, busy, onUndo, onMerge }: { snapshot: Cl
             Merge into another folder…
           </button>
         ))}
+      {folder.name !== COMMON && !repository?.gone && (
+        <Repository folder={folder} standing={repository} others={projects.map((other) => other.name)} now={now} busy={busy} onMove={onMove} onDelete={onDelete} onKeep={onKeep} />
+      )}
     </section>
   );
 }
@@ -269,13 +368,13 @@ export function CleanupApp() {
       return next;
     });
 
-  const undo = async (name: string) => {
+  /** Run a change to the folders that the user waits for: undo, move or delete. Its result is the notice. */
+  const operate = async (operation: () => Promise<string>) => {
     setUndoing(true);
     setError(null);
     setNotice(null);
     try {
-      const stale = await api.undoCleanup(name);
-      setNotice(stale ?? `The cleanup of ${name} was undone.`);
+      setNotice(await operation());
       await load();
     } catch (failure) {
       setError(String(failure));
@@ -283,6 +382,20 @@ export function CleanupApp() {
       setUndoing(false);
     }
   };
+
+  const undo = (name: string) => operate(async () => (await api.undoCleanup(name)) ?? `The cleanup of ${name} was undone.`);
+  const moveNotes = (from: string, to: string) =>
+    operate(async () => {
+      const stale = await api.moveFolder(from, to);
+      setViewing(to);
+      return stale ?? `The notes of ${from} moved to ${to}.`;
+    });
+  const deleteNotes = (name: string) => operate(async () => (await api.deleteFolder(name)) ?? `The notes of ${name} were deleted. Reverting the commit brings them back.`);
+  const keepNotes = (name: string) =>
+    operate(async () => {
+      await api.keepFolder(name);
+      return `The notes of ${name} are kept. A session in a checkout of it is recorded again.`;
+    });
 
   const status = run
     ? (snapshot?.blocked ?? (waiting ? "Stop leaves the folders that still wait as they are. The folder being cleaned is finished first." : "Finishing the last folder."))
@@ -344,6 +457,7 @@ export function CleanupApp() {
                           key={folder.name}
                           folder={folder}
                           item={itemOf(folder.name)}
+                          gone={snapshot.repositories?.[folder.name]?.gone ?? false}
                           viewing={folder.name === viewing}
                           checked={checked.has(folder.name)}
                           locked={busy}
@@ -357,7 +471,18 @@ export function CleanupApp() {
               </ul>
             </aside>
             {viewed ? (
-              <Detail key={viewed.name} snapshot={snapshot} folder={viewed} now={now} busy={busy} onUndo={() => void undo(viewed.name)} onMerge={(into) => void act(() => api.startCleanup([{ folder: into, absorb: [viewed.name] }]))} />
+              <Detail
+                key={viewed.name}
+                snapshot={snapshot}
+                folder={viewed}
+                now={now}
+                busy={busy}
+                onUndo={() => void undo(viewed.name)}
+                onMerge={(into) => void act(() => api.startCleanup([{ folder: into, absorb: [viewed.name] }]))}
+                onMove={(to) => void moveNotes(viewed.name, to)}
+                onDelete={() => void deleteNotes(viewed.name)}
+                onKeep={() => void keepNotes(viewed.name)}
+              />
             ) : (
               <div className="review-note review-loading" />
             )}

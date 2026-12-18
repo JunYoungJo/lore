@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::state::{AppState, CleanupRun, Current, Due, ItemState};
+use crate::state::{AppState, CleanupRun, Current, Due, ItemState, Orphan};
 use crate::tray;
 
 #[derive(Serialize)]
@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub cleanup: Option<CleanupRun>,
     /// The folders with enough changed notes to be worth a cleanup, as of the last look.
     pub cleanup_due: Vec<Due>,
+    /// The project folders whose repository is gone from this PC, as of the last look.
+    pub orphaned_folders: Vec<Orphan>,
     pub counts: Counts,
     pub recent: Vec<Activity>,
     pub attention: Vec<Job>,
@@ -148,6 +150,7 @@ fn snapshot(app: &AppHandle) -> Result<Snapshot, String> {
         current,
         cleanup,
         cleanup_due: state.due(),
+        orphaned_folders: state.orphans(),
         counts,
         // A cleanup run lists one entry per folder, and the window shows a run as one line.
         recent: queue.recent_activity(60).map_err(error)?,

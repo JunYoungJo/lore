@@ -142,21 +142,27 @@ impl Qmd {
         std::fs::create_dir_all(root.join("common"))?;
         self.ensure_named_collection("common", &root.join("common"), "Facts, practices and rules that apply to every project.")?;
         let projects = root.join("projects");
-        let entries = match std::fs::read_dir(projects) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // Git drops `projects/` once its last folder is gone; its collections are dropped below.
+        let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(projects) {
+            Ok(entries) => entries.collect::<std::io::Result<_>>()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
         };
         let mut folders = Vec::new();
         for entry in entries {
-            let entry = entry?;
             if entry.file_type()?.is_dir() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if crate::project::is_valid_name(&name) { folders.push((name, entry.path())); }
             }
         }
         folders.sort();
+        let wanted: std::collections::BTreeSet<String> = folders.iter().map(|(name, _)| collection_name(name)).collect();
         for (name, folder) in folders { self.ensure_collection(&name, &folder)?; }
+        // A project folder that was moved or deleted, here or on another PC, leaves its
+        // collection behind; searching it would find nothing.
+        for stale in collection_names(&self.configured_collections()?).into_iter().filter(|name| name.starts_with("project-") && !wanted.contains(name)) {
+            self.run(&["collection", "remove", &stale], self.limit.as_ref())?;
+        }
         Ok(())
     }
 
@@ -300,5 +306,12 @@ fi
         assert!(calls.contains("--index index update") && calls.contains("--index index embed"));
         assert!(calls.lines().all(|line| line.starts_with(qmd.config_dir.to_str().unwrap())));
         assert!(!root.join(".qmd").exists());
+        assert!(!calls.contains("collection remove"));
+        // A project folder that is gone, moved or deleted, takes its collection with it, also
+        // when `projects/` went with its last folder.
+        std::fs::remove_dir_all(root.join("projects")).unwrap();
+        qmd.ensure_index(&root).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("collection remove project-demo") && !calls.contains("collection remove common"), "{calls}");
     }
 }

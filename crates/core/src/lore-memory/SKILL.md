@@ -27,3 +27,10 @@ would discard costs their time.
 
 When the mark changes a note you read, add `--updates <note path> --quote "<the note's words>"`,
 or `--retires` when the note no longer applies. All options: `{cli} mark --help`.
+
+To take a note, or passages of it, out of the notes, or to move a project note, or passages of
+it, into the notes every project reads, mark the change itself; the sentence says why. Copy each
+passage from the note file as it reads; leave out `--quote` for the whole note.
+
+    {cli} mark remove "The proxy, not the firewall, blocked the build; the code shows it." --from project-demo/build.md --quote "The firewall blocks it." --by agent
+    {cli} mark share "Answering with the status first holds in every project." --from project-demo/reporting.md --by user --said "apply this to all projects"

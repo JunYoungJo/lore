@@ -73,6 +73,9 @@ sent with every prompt costs every request:
    - `--updates <note>` / `--retires <note>` with `--quote "<the note's words>"`: the session read
      a note (with qmd) and knows that the mark changes what it says, or that what it says no
      longer applies. One note per mark.
+   - `lore-cli mark <remove|share> "<why>" --from <note> [--quote "<passage>"]...` marks a change to
+     the notes that carries no statement: a note or passages to take out, or to move into the
+     shared notes. How these are prepared and written is in [Changing and moving notes](note-changes.md).
    - The command writes nothing. It prints one line,
      `LORE-MARK {"mark":{"id":…,"kind":…,"text":…,"by":…,"said":[…],"scope":…}}`, which lands
      in the session file as a tool result. The id lets the session take the mark back later:
@@ -117,7 +120,10 @@ sent with every prompt costs every request:
 4. **Apply.** Approved candidates of one project form an apply batch. One model call gets the
    approved sentences, whose each is, and the note each named; not the conversation. It reads
    and searches the notes of `common/` and the project's folder itself, and returns new notes,
-   targeted edits of existing notes, removals, `followups` and `stated`.
+   targeted edits of existing notes, removals, `followups` and `stated`. Approved removals and
+   shares are the program's work, except shared passages, which the model places in a shared note
+   first (see [Changing and moving notes](note-changes.md)); no model is called for a batch of
+   only those.
    - The user approved a sentence together with the note it named. That note may be edited or
      removed as the sentence requires. Any other note may only be added to (`append`,
      `add_section`), with its title kept.
@@ -228,7 +234,8 @@ it writes, so a note that a sync brought in elsewhere does not invalidate it.
 | `prepare` | What the marks of a step become: the user's words a mark quotes, and the note a mark names. No model |
 | `integrate` | apply: request, schema, checks, the notes to write and the note changes that wait for the user |
 | `worker` | One step: an apply batch if one is pending, else a queued session |
-| `proposal` | Note text: front matter, sections, edit operations, source list (shared with cleanup) |
+| `proposal` | Note text: front matter, sections, edit operations, source list, passages taken out (shared with cleanup) |
+| `folders` | The checkouts each project's sessions worked in on this PC, folders whose repository is gone, moving and deleting a project folder |
 
 
 ## Limits that remain

@@ -1,7 +1,10 @@
 //! The cleanup window: which folders of notes have grown since their last cleanup, the run that
 //! cleans them one after another, and undoing a cleanup.
 
+use std::collections::BTreeMap;
+
 use lore_core::cleanup::{self, Folder, Target};
+use lore_core::folders::{self, Standing};
 use lore_core::qmd::Qmd;
 use lore_core::queue::Queue;
 use lore_core::run::fixed;
@@ -9,7 +12,7 @@ use lore_core::{review, settings, worker};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-use crate::state::{AppState, CleanupRun, Due, ItemState};
+use crate::state::{AppState, CleanupRun, Due, ItemState, Orphan};
 
 pub const WINDOW: &str = "cleanup";
 /// A folder whose cleanup failed is not started again by itself for a day. Starting it by hand
@@ -21,6 +24,9 @@ const RETRY_AFTER: i64 = 24 * 3600;
 pub struct Snapshot {
     pub repository: bool,
     pub folders: Vec<Folder>,
+    /// Where each project folder's repository is on this PC, for the projects whose sessions
+    /// were read here.
+    pub repositories: BTreeMap<String, Standing>,
     pub run: Option<CleanupRun>,
     /// Why a run that waits has not started yet.
     pub blocked: Option<&'static str>,
@@ -37,12 +43,20 @@ fn changed(app: &AppHandle) {
     let _ = app.emit("state-changed", ());
 }
 
-/// Read every folder's cleanup state and remember which are due, for the tray window.
-pub fn survey(state: &AppState) -> Result<Vec<Folder>, String> {
-    let checks = Queue::open(&state.paths.database()).and_then(|queue| queue.cleanup_checks()).map_err(error)?;
-    let folders = cleanup::folders(&state.settings().knowledge_root(), &checks).map_err(error)?;
+/// Read every folder's cleanup state and where its repository is, and remember which folders
+/// are due and which lost their repository, for the tray window.
+pub fn survey(state: &AppState) -> Result<(Vec<Folder>, BTreeMap<String, Standing>), String> {
+    let queue = Queue::open(&state.paths.database()).map_err(error)?;
+    let folders = cleanup::folders(&state.settings().knowledge_root(), &queue.cleanup_checks().map_err(error)?).map_err(error)?;
+    let standings = folders::standings(&queue).map_err(error)?;
     state.set_due(folders.iter().filter(|folder| folder.due).map(|folder| Due { name: folder.name.clone(), fresh: folder.fresh }).collect());
-    Ok(folders)
+    state.set_orphans(orphans(&folders, &standings));
+    Ok((folders, standings))
+}
+
+/// The folders that hold notes whose every checkout on this PC is gone.
+fn orphans(folders: &[Folder], standings: &BTreeMap<String, Standing>) -> Vec<Orphan> {
+    folders.iter().filter_map(|folder| standings.get(&folder.name).filter(|standing| standing.gone).map(|standing| Orphan { name: folder.name.clone(), renamed_to: standing.renamed_to.clone() })).collect()
 }
 
 /// The same off the main thread, for moments when nothing waits for the answer.
@@ -105,10 +119,10 @@ pub async fn open_cleanup(app: AppHandle) -> Result<(), String> {
 pub async fn get_cleanup(app: AppHandle) -> Result<Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let folders = survey(&state)?;
+        let (folders, repositories) = survey(&state)?;
         let run = state.cleanup();
         let settings = state.settings();
-        Ok(Snapshot { repository: review::is_repository(&settings.knowledge_root()), blocked: blocked(&state, run.as_ref()), folders, run, auto: settings.auto_cleanup, due_notes: cleanup::DUE_NOTES })
+        Ok(Snapshot { repository: review::is_repository(&settings.knowledge_root()), blocked: blocked(&state, run.as_ref()), folders, repositories, run, auto: settings.auto_cleanup, due_notes: cleanup::DUE_NOTES })
     })
     .await
     .map_err(error)?
@@ -163,6 +177,60 @@ pub async fn undo_cleanup(app: AppHandle, folder: String) -> Result<Option<Strin
     app.state::<AppState>().wake();
     changed(&app);
     Ok(note)
+}
+
+/// Run a folder operation under the gate that recording, cleanup and sync share, then share the
+/// result like any other change. Returns a note when the search index could not be refreshed.
+async fn folder_operation(app: AppHandle, operation: impl FnOnce(&Queue, &settings::Settings, &Qmd) -> lore_core::error::Result<Option<String>> + Send + 'static) -> Result<Option<String>, String> {
+    let handle = app.clone();
+    let note = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        let Some(_operation) = state.try_operation() else {
+            return Err("Recording, cleaning up or syncing is in progress. Try again when it is done.".to_string());
+        };
+        if state.cleanup().is_some() {
+            return Err("A cleanup is waiting or running. Try again when it is done.".to_string());
+        }
+        let settings = state.settings();
+        let queue = Queue::open(&state.paths.database()).map_err(error)?;
+        let qmd = Qmd::new(&settings, &state.paths.recorder_workdir(), fixed(settings.qmd_timeout_secs));
+        let note = operation(&queue, &settings, &qmd).map_err(error)?;
+        let _ = survey(&state);
+        Ok(note)
+    })
+    .await
+    .map_err(error)??;
+    app.state::<AppState>().wake();
+    changed(&app);
+    Ok(note)
+}
+
+/// Move a project folder's notes into another folder as they are, for a renamed repository.
+#[tauri::command]
+pub async fn move_folder(app: AppHandle, from: String, to: String) -> Result<Option<String>, String> {
+    folder_operation(app, move |queue, settings, qmd| worker::rename_folder(queue, settings, qmd, &from, &to)).await
+}
+
+/// Delete every note of a project folder in one commit.
+#[tauri::command]
+pub async fn delete_folder(app: AppHandle, folder: String) -> Result<Option<String>, String> {
+    folder_operation(app, move |queue, settings, qmd| worker::delete_folder(queue, settings, qmd, &folder)).await
+}
+
+/// Keep a folder whose repository is gone: forget the checkouts that are gone, so that it no
+/// longer asks for attention. A session in a checkout of it records the checkout again.
+#[tauri::command]
+pub async fn keep_folder(app: AppHandle, folder: String) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        Queue::open(&state.paths.database()).and_then(|queue| queue.forget_gone_checkouts(&folder)).map_err(error)?;
+        survey(&state).map(|_| ())
+    })
+    .await
+    .map_err(error)??;
+    changed(&app);
+    Ok(())
 }
 
 #[tauri::command]

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::candidate::{ApplyResult, ApplyStatus, Batch, NoteAction, Origin};
 use crate::cleanup::{self, Target};
 use crate::error::{Error, Failure, Result};
+use crate::folders;
 use crate::integrate::{self, Ask, Plan};
 use crate::notes;
 use crate::prepare;
@@ -49,10 +50,11 @@ pub fn apply_run_id(batch: i64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
-    /// A step of a session offered candidates for the user to review.
-    Offered { project: String, candidates: usize },
+    /// A step of a session offered candidates for the user to review. `unplaced` marks named a
+    /// note to remove or share that is not in the notes as they named it, so they were not offered.
+    Offered { project: String, candidates: usize, unplaced: usize },
     /// A session held nothing to remember.
-    Nothing { project: String },
+    Nothing { project: String, unplaced: usize },
     /// Approved candidates were written into `notes`. `to_review` changes to other notes, which
     /// no approved candidate named, wait for the user as new candidates.
     Applied { project: String, notes: Vec<String>, summary: String, candidates: usize, auto: bool, to_review: usize },
@@ -138,14 +140,31 @@ fn offer(queue: &Queue, settings: &Settings, paths: &Paths, job: &Job, reporter:
     reporter.started(&Work::Session(job.clone()), &session.project);
     let root = settings.knowledge_root();
     let notes = notes::load_scope(&root, &session.project)?;
-    let offered = prepare::prepare(&session, &notes, &root);
+    let prepared = prepare::prepare(&session, &notes, &root);
     let origin = Origin { job_id: &job.id, session_id: &session.parsed.session_id, provider: job.provider, project: &session.project };
-    let done = queue.store_candidates(&origin, session.end_line, &session.end_hash, job.requests, &offered, &session.marks.withdrawn, now())?;
+    let done = queue.store_candidates(&origin, session.end_line, &session.end_hash, job.requests, &prepared.offered, &session.marks.withdrawn, now())?;
+    let origin = match queue.known_origin(&session.project, &session.root)? {
+        Some(known) => known,
+        None => repository_origin(&session.root),
+    };
+    queue.saw_repository(&session.project, &session.root, &origin, now())?;
     announce(queue, job, Some(&session.project), done, reporter)?;
-    if offered.is_empty() {
-        return Ok(Outcome::Nothing { project: session.project.clone() });
+    let unplaced = prepared.unplaced;
+    if prepared.offered.is_empty() {
+        return Ok(Outcome::Nothing { project: session.project.clone(), unplaced });
     }
-    Ok(Outcome::Offered { project: session.project.clone(), candidates: offered.len() })
+    Ok(Outcome::Offered { project: session.project.clone(), candidates: prepared.offered.len(), unplaced })
+}
+
+/// The first commit of a repository's history, which every checkout and every later name of it
+/// shares. Empty when Git cannot tell, for example before the first commit.
+fn repository_origin(root: &Path) -> String {
+    let Some(git) = crate::settings::which("git") else { return String::new() };
+    let command = vec![git.to_string_lossy().to_string(), "rev-list".into(), "--max-parents=0".into(), "HEAD".into()];
+    let found = crate::run::run(&command, root, &[], None, &|| std::time::Duration::from_secs(20)).map(|output| output.stdout).unwrap_or_default();
+    let mut roots: Vec<&str> = found.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    roots.sort_unstable();
+    roots.first().map(|root| root.to_string()).unwrap_or_default()
 }
 
 /// Tell the user what a session offered, once it has ended and the last of it is read. Every
@@ -204,14 +223,25 @@ fn write(queue: &Queue, settings: &Settings, paths: &Paths, ask: Ask, index: &dy
             // What the user approved by hand counts as reviewed. A note that already waits for
             // review keeps waiting: what an automatic approval or a cleanup changed in it has not
             // been looked at. An automatic approval marks nothing as reviewed.
+            // A note moved into the shared notes keeps waiting where it went, if it waited where it
+            // was; where it was is no longer a change to look at.
             let waiting = waiting_for_review(&root);
-            let reviewed = if batch.auto { Vec::new() } else { plan.touched().into_iter().filter(|note| !waiting.contains(note)).collect() };
+            let moves: Vec<(&str, &str)> = plan.result.notes.iter().filter(|note| note.action == NoteAction::Moved).filter_map(|note| note.from.as_deref().map(|from| (from, note.path.as_str()))).collect();
+            let waited = |note: &str| waiting.iter().any(|path| path == note);
+            let keeps_waiting = |note: &str| match moves.iter().find(|(from, to)| *from == note || *to == note) {
+                Some((from, to)) => *to == note && waited(from),
+                None => waited(note),
+            };
+            let reviewed = if batch.auto { Vec::new() } else { plan.touched().into_iter().filter(|note| !keeps_waiting(note)).collect() };
             let state = Writing { plan, reviewed };
             queue.begin_batch(batch.id, &serde_json::to_string(&state)?, now())?;
             put(queue, &root, batch, state)?
         }
     };
-    // Committed right away so sync never waits for a manual commit.
+    // Committed right away so sync never waits for a manual commit. A note that is no change to
+    // review once written, such as one added after the last review and removed again, is left out.
+    let pending = waiting_for_review(&root);
+    let reviewed: Vec<String> = reviewed.into_iter().filter(|note| pending.contains(note)).collect();
     let committed = if reviewed.is_empty() { review::record_commit(&root).map(|_| ()) } else { review::mark_reviewed(&root, &reviewed).map(|_| ()).or_else(|_| review::record_commit(&root).map(|_| ())) };
     if let Err(error) = committed {
         eprintln!("Could not commit the recorded notes: {error}");
@@ -262,6 +292,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+/// What an activity entry adds for marks that named a note to remove or share that is not there.
+fn unplaced_note(unplaced: usize) -> String {
+    match unplaced {
+        0 => String::new(),
+        1 => " 1 mark to remove or share was left out: its note or passages are not in the notes.".into(),
+        count => format!(" {count} marks to remove or share were left out: their notes or passages are not in the notes."),
+    }
+}
+
 fn activity(work: &Work, outcome: &Outcome, fallback: Provider) -> Option<Activity> {
     let (provider, known_project) = match work {
         Work::Session(job) => (job.provider, job.project.clone()),
@@ -270,8 +309,12 @@ fn activity(work: &Work, outcome: &Outcome, fallback: Provider) -> Option<Activi
     let base = |kind: &str, project: Option<String>| Activity { id: 0, at: now(), job_id: work.id(), provider, project, kind: kind.into(), summary: None, notes: Vec::new(), error: None };
     Some(match outcome {
         // An entry of the activity says what happened then; how many still wait is shown next to it from the queue.
-        Outcome::Offered { project, candidates } => Activity { summary: Some(format!("{} offered", plural(*candidates, "candidate", "candidates"))), ..base("offered", Some(project.clone())) },
-        Outcome::Nothing { project } => Activity { summary: Some("Nothing to remember in this part of the session.".into()), ..base("no_change", Some(project.clone())) },
+        Outcome::Offered { project, candidates, unplaced } => {
+            Activity { summary: Some(format!("{} offered{}", plural(*candidates, "candidate", "candidates"), unplaced_note(*unplaced))), ..base("offered", Some(project.clone())) }
+        }
+        Outcome::Nothing { project, unplaced } => {
+            Activity { summary: Some(format!("Nothing to remember in this part of the session.{}", unplaced_note(*unplaced))), ..base("no_change", Some(project.clone())) }
+        }
         Outcome::Applied { project, notes, summary, .. } => Activity { summary: Some(summary.clone()), notes: notes.clone(), ..base("recorded", Some(project.clone())) },
         Outcome::Skipped { reason } => Activity { summary: Some(reason.clone()), ..base("skipped", known_project) },
         Outcome::Failed { project, message, gave_up, .. } => Activity { error: Some(message.clone()), ..base(if *gave_up { "failed" } else { "retry_scheduled" }, project.clone()) },
@@ -395,6 +438,37 @@ pub fn undo_cleanup(queue: &Queue, settings: &Settings, qmd: &Qmd, folder: &str)
     let provider = Provider::parse(&settings.backend).unwrap_or(Provider::Claude);
     let summary = Some("The cleanup of this folder was undone.".to_string());
     queue.add_activity(&Activity { id: 0, at: now(), job_id: "cleanup-undo".into(), provider, project: Some(folder.to_string()), kind: "cleanup_undone".into(), summary, notes, error: stale.clone() })?;
+    Ok(stale)
+}
+
+/// Move the notes of the project folder `from` into `to` as they are, for a repository that was
+/// renamed or a project ID that changed, and list that in the activity. What still waits for the
+/// user or to be written follows the notes, and the checkouts of `from` that are gone are
+/// forgotten. Returns a note about the search index when it could not be refreshed.
+pub fn rename_folder(queue: &Queue, settings: &Settings, qmd: &Qmd, from: &str, to: &str) -> Result<Option<String>> {
+    notes_free(queue)?;
+    let root = settings.knowledge_root();
+    let moved = folders::rename(&root, from, to)?;
+    queue.move_project(from, to, &moved)?;
+    queue.forget_gone_checkouts(from)?;
+    let stale = qmd.ensure_index(&root).and_then(|()| qmd.refresh()).err().map(|error| format!("The notes moved, but the search index was not refreshed: {error}"));
+    let provider = Provider::parse(&settings.backend).unwrap_or(Provider::Claude);
+    let summary = Some(format!("{} moved from {from} to {to}.", plural(moved.len(), "note", "notes")));
+    queue.add_activity(&Activity { id: 0, at: now(), job_id: "folder-move".into(), provider, project: Some(to.to_string()), kind: "folder_moved".into(), summary, notes: moved.into_values().collect(), error: stale.clone() })?;
+    Ok(stale)
+}
+
+/// Delete every note of a project folder, for a project whose notes are no longer wanted, and
+/// list that in the activity. The notes come back with a revert of the commit.
+pub fn delete_folder(queue: &Queue, settings: &Settings, qmd: &Qmd, folder: &str) -> Result<Option<String>> {
+    notes_free(queue)?;
+    let root = settings.knowledge_root();
+    let gone = folders::delete(&root, folder)?;
+    queue.forget_gone_checkouts(folder)?;
+    let stale = qmd.ensure_index(&root).and_then(|()| qmd.refresh()).err().map(|error| format!("The notes are deleted, but the search index was not refreshed: {error}"));
+    let provider = Provider::parse(&settings.backend).unwrap_or(Provider::Claude);
+    let summary = Some(format!("{} of {folder} deleted.", plural(gone.len(), "note", "notes")));
+    queue.add_activity(&Activity { id: 0, at: now(), job_id: "folder-delete".into(), provider, project: Some(folder.to_string()), kind: "folder_deleted".into(), summary, notes: gone, error: stale.clone() })?;
     Ok(stale)
 }
 
@@ -580,13 +654,18 @@ mod tests {
         let (index, seen) = (FakeIndex::default(), Seen::default());
         let job = fixture.queue.enqueue(Provider::Claude, &decided(&fixture), true, 100).unwrap();
         let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1 });
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1, unplaced: 0 });
         // The session has ended and all of it is read, so the user is told.
         assert_eq!(seen.ended.borrow().as_slice(), [("demo".to_string(), 1)]);
         let waiting = fixture.queue.waiting_candidates().unwrap();
         assert_eq!((waiting[0].text.as_str(), waiting[0].project.as_str(), waiting[0].mark.as_str()), ("Finished jobs raise no desktop alert.", "demo", "a1b2c3"));
         let stored = fixture.queue.get(&job).unwrap().unwrap();
         assert_eq!((stored.status, stored.cursor_line, stored.ended), (Status::Done, 3, false));
+        // Where the project's repository is on this PC is remembered, so a folder whose
+        // repository goes away can say so.
+        let checkouts = fixture.queue.checkouts().unwrap();
+        assert_eq!(checkouts["demo"].len(), 1);
+        assert!(crate::folders::standings(&fixture.queue).unwrap()["demo"].checkouts[0].present);
         let note = fixture.settings.knowledge_root().join("projects").join("demo").join("alerts.md");
         assert!(!note.exists());
         // With nothing approved there is nothing to do.
@@ -651,7 +730,7 @@ mod tests {
         let job = fixture.queue.enqueue(Provider::Claude, &session(&fixture, "quiet.jsonl", 4), false, 100).unwrap();
         // `run` panics if the model is asked.
         let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
-        assert_eq!(outcome, Outcome::Nothing { project: "demo".into() });
+        assert_eq!(outcome, Outcome::Nothing { project: "demo".into(), unplaced: 0 });
         assert!(fixture.queue.waiting_candidates().unwrap().is_empty());
         assert_eq!(fixture.queue.recent_activity(1).unwrap()[0].kind, "no_change");
         assert_eq!(fixture.queue.get(&job).unwrap().unwrap().cursor_line, 4);
@@ -670,7 +749,7 @@ mod tests {
         fs::write(&transcript, text).unwrap();
         fixture.queue.enqueue(Provider::Claude, &transcript, true, 200).unwrap();
         let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 2 });
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 2, unplaced: 0 });
         let waiting: Vec<String> = fixture.queue.waiting_candidates().unwrap().into_iter().map(|candidate| candidate.mark).collect();
         assert_eq!(waiting, vec!["d4e5f6".to_string(), "0f0f0f".to_string()]);
     }
@@ -878,7 +957,7 @@ mod tests {
         let (index, seen) = (FakeIndex { missing: true, ..FakeIndex::default() }, Seen::default());
         fixture.queue.enqueue(Provider::Claude, &decided(&fixture), false, 100).unwrap();
         let (_, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();
-        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1 });
+        assert_eq!(outcome, Outcome::Offered { project: "demo".into(), candidates: 1, unplaced: 0 });
         let waiting = fixture.queue.waiting_candidates().unwrap();
         fixture.queue.approve_candidates(&[waiting[0].id], false, now()).unwrap();
         let (work, outcome) = run(&fixture, &index, &seen, Vec::new()).unwrap();

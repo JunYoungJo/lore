@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod cleanup;
 pub mod diagnostics;
 pub mod error;
+pub mod folders;
 pub mod hook;
 pub mod hooks;
 pub mod integrate;

@@ -4,7 +4,19 @@ export type Provider = "claude" | "codex";
 export type JobStatus = "pending" | "done" | "failed" | "skipped";
 
 /** `offered`: a session offered candidates. `recorded`: approved candidates were written into notes. */
-export type ActivityKind = "offered" | "recorded" | "no_change" | "skipped" | "failed" | "retry_scheduled" | "started" | "cleaned" | "cleanup_failed" | "cleanup_undone";
+export type ActivityKind =
+  | "offered"
+  | "recorded"
+  | "no_change"
+  | "skipped"
+  | "failed"
+  | "retry_scheduled"
+  | "started"
+  | "cleaned"
+  | "cleanup_failed"
+  | "cleanup_undone"
+  | "folder_moved"
+  | "folder_deleted";
 
 export interface Current {
   jobId: string;
@@ -15,7 +27,12 @@ export interface Current {
   applying: boolean;
 }
 
-export type CandidateKind = "fact" | "practice" | "rule";
+/**
+ * `fact`, `practice` and `rule` are statements to remember. `remove` and `share` are changes to the notes that carry no
+ * statement: their text says why. `remove` takes a note, or the passages in `relation.quotes`, out of the notes; `share`
+ * moves a project note, or those passages, into the shared notes.
+ */
+export type CandidateKind = "fact" | "practice" | "rule" | "remove" | "share";
 
 /** Words of the conversation a candidate rests on. The program has checked them against the turn. */
 export interface Quote {
@@ -26,9 +43,12 @@ export interface Quote {
   at: string;
 }
 
-/** How a candidate stands to the notes that exist. `quotes` are passages of `note`, word for word. */
+/**
+ * How a candidate stands to the notes that exist. `quotes` are passages of `note`, word for word. `named`: the note a
+ * `remove` or `share` acts on; no quotes means the whole note.
+ */
 export interface Relation {
-  type: "new" | "same" | "differs" | "obsolete";
+  type: "new" | "same" | "differs" | "obsolete" | "named";
   note: string;
   title: string;
   quotes: string[];
@@ -64,10 +84,13 @@ export interface NoteResult {
    * `proposed`: an approved sentence changes or ends what this note says, but no approved candidate named the note.
    * The note is left as it was and the change waits in the list as a new candidate.
    * `unchanged`: the note already says the sentence.
+   * `moved`: the note was moved here as it was, from `from`.
    */
-  action: "created" | "edited" | "removed" | "proposed" | "unchanged";
+  action: "created" | "edited" | "removed" | "proposed" | "unchanged" | "moved";
   /** The approved sentences this note took in. */
   items: string[];
+  /** Where a moved note was before. */
+  from?: string;
 }
 
 /** Approved candidates of one project, written into the notes together. */
@@ -155,9 +178,29 @@ export interface CleanupFolder {
   failure: string | null;
 }
 
+/** A checkout of a project's repository that a session on this PC worked in. */
+export interface Checkout {
+  root: string;
+  seenAt: number;
+  /** The folder is still there and its sessions still belong to this project. */
+  present: boolean;
+}
+
+/** Where a project folder's repository is on this PC. */
+export interface Standing {
+  /** Newest first. Empty when no session of the project was read on this PC. */
+  checkouts: Checkout[];
+  /** Every checkout seen here is gone, or belongs to another project now. */
+  gone: boolean;
+  /** The project a gone checkout's sessions belong to now, when that is known. */
+  renamedTo: string | null;
+}
+
 export interface CleanupSnapshot {
   repository: boolean;
   folders: CleanupFolder[];
+  /** By folder name, for the projects whose sessions were read on this PC. */
+  repositories: Record<string, Standing>;
   run: CleanupRun | null;
   /** Why a run that waits has not started yet. */
   blocked: string | null;
@@ -328,6 +371,8 @@ export interface Snapshot {
   cleanup: CleanupRun | null;
   /** The folders with enough changed notes to be worth a cleanup, as of the last look. */
   cleanupDue: { name: string; fresh: number }[];
+  /** The project folders whose repository is gone from this PC, as of the last look. */
+  orphanedFolders: { name: string; renamedTo: string | null }[];
   counts: Counts;
   recent: Activity[];
   attention: Job[];

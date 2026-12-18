@@ -66,12 +66,22 @@ pub struct Due {
     pub fresh: usize,
 }
 
+/// A project folder whose repository is gone from this PC. `renamed_to` is the project its
+/// sessions belong to now, when that is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Orphan {
+    pub name: String,
+    pub renamed_to: Option<String>,
+}
+
 pub struct AppState {
     pub paths: Paths,
     settings: Mutex<Settings>,
     current: Mutex<Option<Current>>,
     cleanup: Mutex<Option<CleanupRun>>,
     due: Mutex<Vec<Due>>,
+    orphans: Mutex<Vec<Orphan>>,
     problem: Mutex<Option<String>>,
     reviewing: Mutex<bool>,
     wake: Mutex<bool>,
@@ -98,6 +108,7 @@ impl AppState {
             current: Mutex::new(None),
             cleanup: Mutex::new(None),
             due: Mutex::new(Vec::new()),
+            orphans: Mutex::new(Vec::new()),
             problem: Mutex::new(None),
             reviewing: Mutex::new(false),
             wake: Mutex::new(false),
@@ -254,6 +265,14 @@ impl AppState {
 
     pub fn set_due(&self, due: Vec<Due>) {
         *lock(&self.due) = due;
+    }
+
+    pub fn orphans(&self) -> Vec<Orphan> {
+        lock(&self.orphans).clone()
+    }
+
+    pub fn set_orphans(&self, orphans: Vec<Orphan>) {
+        *lock(&self.orphans) = orphans;
     }
 
     pub fn problem(&self) -> Option<String> {

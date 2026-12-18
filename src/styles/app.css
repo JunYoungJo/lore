@@ -1508,6 +1508,29 @@ svg.kind-deleted {
   width: 240px;
 }
 
+.cleanup-merge-row .input:not(.set-select) {
+  width: 200px;
+}
+
+/* Where a project folder's repository is on this PC, and what to do when it is gone. */
+.cleanup-repository {
+  margin: 0 0 22px;
+}
+
+.cleanup-repository-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cleanup-repository-actions .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .cleanup-window .review-actions .grow.plain {
   color: var(--text2);
 }
@@ -2032,6 +2055,17 @@ svg.kind-deleted {
 .badge.cand-kind.fact {
   background: var(--fact-soft);
   color: var(--fact);
+}
+
+/* A removal or a share changes the notes and adds no statement, so it is not coloured as one. */
+.badge.cand-kind.remove {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.badge.cand-kind.share {
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .cand-tabs {

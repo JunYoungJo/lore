@@ -238,7 +238,7 @@ pub fn spawn(app: AppHandle) {
                     // folders are cleaned now that the queue is idle, before the notes are shared.
                     if look_for_cleanup {
                         look_for_cleanup = false;
-                        if let Ok(folders) = crate::cleanup::survey(&state) {
+                        if let Ok((folders, _)) = crate::cleanup::survey(&state) {
                             let targets = crate::cleanup::automatic(&folders, worker::now());
                             let started = state.settings().auto_cleanup && state.cleanup().is_none() && state.request_cleanup(targets, worker::now());
                             changed(&app);
@@ -320,8 +320,8 @@ mod tests {
         assert_eq!(ended("demo", 2), ("Candidates to review", "demo: 2 candidates from the session that just ended. Open Lore to review.".into()));
         assert_eq!(ended("demo", 1).1, "demo: 1 candidate from the session that just ended. Open Lore to review.");
         // A step that offered candidates says nothing by itself: the session may go on.
-        assert_eq!(report(&session, &Outcome::Offered { project: "demo".into(), candidates: 2 }), None);
-        assert_eq!(report(&session, &Outcome::Nothing { project: "demo".into() }), None);
+        assert_eq!(report(&session, &Outcome::Offered { project: "demo".into(), candidates: 2, unplaced: 0 }), None);
+        assert_eq!(report(&session, &Outcome::Nothing { project: "demo".into(), unplaced: 0 }), None);
         assert_eq!(report(&session, &Outcome::Unindexed { project: "demo".into(), message: "qmd failed".into(), next_attempt_at: 0 }), None);
         let applied = |auto, to_review| Outcome::Applied { project: "demo".into(), notes: vec!["projects/demo/a.md".into()], summary: "s".into(), candidates: 3, auto, to_review };
         assert_eq!(report(&session, &applied(false, 1)), None);

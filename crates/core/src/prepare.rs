@@ -11,10 +11,10 @@ use std::path::Path;
 
 use chrono::Local;
 
-use crate::candidate::{Found, Quote, Relation, RelationKind, Scope, Speaker};
+use crate::candidate::{Found, Kind, Quote, Relation, RelationKind, Scope, Speaker};
 use crate::mark::{Change, Marked, Target};
 use crate::notes::title_of;
-use crate::proposal::body_digest;
+use crate::proposal::{body_digest, occurrences_in_body, overlapping};
 use crate::session::{local_stamp, Session};
 use crate::transcript::{Origin, Turn};
 
@@ -61,7 +61,7 @@ fn folder_scope(note: &str) -> Scope {
 
 /// The path, relative to the memory folder, of a note a session named. It may name it as qmd
 /// lists it (`project-<project>/…`, also as a `qmd://` link), with backslashes, or by its full path.
-fn note_path(given: &str, memory: &Path) -> String {
+pub fn note_path(given: &str, memory: &Path) -> String {
     let mut path = given.trim().trim_start_matches("qmd://").replace('\\', "/");
     let root = memory.to_string_lossy().replace('\\', "/");
     let root = root.trim_end_matches('/');
@@ -91,31 +91,79 @@ fn named(target: &Target, notes: &BTreeMap<String, String>, memory: &Path) -> Op
     let kind = match target.change {
         Change::Updates => RelationKind::Differs,
         Change::Retires => RelationKind::Obsolete,
+        Change::From => return None,
     };
     Some(Relation::to(kind, &path, &title_of(note), quotes, body_digest(note)))
 }
 
-/// The candidates one step of a session offers, one for every mark, in order. Nothing is stored here.
+/// The note a `remove` or `share` mark acts on, with the passages it takes, when the note is one
+/// this project may change and each passage is in its body exactly once. Without passages the
+/// whole note is meant. A share takes a note of the project, never one of `common/`. Otherwise
+/// the reason, worded for the session that marked it.
+pub fn acted_on(kind: Kind, target: &Target, notes: &BTreeMap<String, String>, memory: &Path) -> std::result::Result<Relation, String> {
+    let path = note_path(&target.path, memory);
+    let Some(note) = notes.get(&path) else {
+        return Err(format!("{} is not a note of this project or of common. Name it as qmd lists it, such as project-<ID>/<file>.md or common/<file>.md.", target.path));
+    };
+    if kind == Kind::Share && folder_scope(&path) == Scope::Common {
+        return Err(format!("share moves a project note into the shared notes, and {path} is already one of them."));
+    }
+    let quotes: Vec<String> = target.quotes.iter().map(|quote| quote.replace("\r\n", "\n").trim().to_string()).filter(|quote| !quote.is_empty()).collect();
+    for quote in &quotes {
+        let shown: String = quote.chars().take(80).collect();
+        match occurrences_in_body(note, quote) {
+            1 => {}
+            0 => return Err(format!("This passage is not in the text of {path} as written: \"{shown}\". Copy it from the note file; its title, front matter and Sources cannot be taken.")),
+            times => return Err(format!("This passage occurs {times} times in {path}: \"{shown}\". Quote enough of it to be found once.")),
+        }
+    }
+    if let Some((first, second)) = overlapping(note, &quotes) {
+        let shown = |quote: &str| quote.chars().take(60).collect::<String>();
+        return Err(format!("Two passages share words of {path}: \"{}\" and \"{}\". Quote each part of the note once.", shown(first), shown(second)));
+    }
+    Ok(Relation::to(RelationKind::Named, &path, &title_of(note), quotes, body_digest(note)))
+}
+
+/// What one step of a session offers.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    /// One candidate for every mark that can be offered, in order.
+    pub offered: Vec<Found>,
+    /// Marks to remove or share a note that is not in the notes, or with passages that are not
+    /// in it once. They change nothing, so they are not offered.
+    pub unplaced: usize,
+}
+
+/// The candidates one step of a session offers. Nothing is stored here.
 ///
 /// `notes` are the notes of `common/` and of the project, as the memory folder at `memory` holds
-/// them now: a note a mark names is checked against them.
-pub fn prepare(session: &Session, notes: &BTreeMap<String, String>, memory: &Path) -> Vec<Found> {
-    session
-        .marks
-        .marks
-        .iter()
-        .map(|marked| {
+/// them now: a note a mark names is checked against them. A statement whose note is not found is
+/// offered as new content; a removal or a share without its note has nothing to act on.
+pub fn prepare(session: &Session, notes: &BTreeMap<String, String>, memory: &Path) -> Prepared {
+    let mut prepared = Prepared::default();
+    for marked in &session.marks.marks {
+        let kind = marked.mark.kind;
+        let (relation, scope) = if kind.is_statement() {
             let relation = marked.mark.note.as_ref().and_then(|target| named(target, notes, memory)).unwrap_or_default();
             let scope = if relation.kind == RelationKind::New { marked.mark.scope } else { folder_scope(&relation.note) };
-            Found { kind: marked.mark.kind, text: marked.mark.text.clone(), mark: marked.mark.id.clone(), scope, evidence: evidence(marked, &session.parsed.turns), relation }
-        })
-        .collect()
+            (relation, scope)
+        } else {
+            let Some(relation) = marked.mark.note.as_ref().and_then(|target| acted_on(kind, target, notes, memory).ok()) else {
+                prepared.unplaced += 1;
+                continue;
+            };
+            // A share goes to the notes every project reads; a removal stays where its note is.
+            let scope = if kind == Kind::Share { Scope::Common } else { folder_scope(&relation.note) };
+            (relation, scope)
+        };
+        prepared.offered.push(Found { kind, text: marked.mark.text.clone(), mark: marked.mark.id.clone(), scope, evidence: evidence(marked, &session.parsed.turns), relation });
+    }
+    prepared
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::candidate::Kind;
     use crate::mark::{Mark, Resolved};
     use crate::transcript::{Parsed, Provider};
     use std::path::PathBuf;
@@ -145,6 +193,7 @@ mod tests {
             provider: Provider::Claude,
             parsed: Parsed { turns, ..Parsed::default() },
             project: "demo".into(),
+            root: PathBuf::from("/src/demo"),
             end_line: 9,
             end_hash: "h".into(),
             marks: Resolved { marks: marks.into_iter().map(|(line, mark)| Marked { line, at: "2026-11-17T01:05:00Z".into(), mark }).collect(), withdrawn: Vec::new() },
@@ -152,7 +201,7 @@ mod tests {
     }
 
     fn run(session: &Session, notes: &BTreeMap<String, String>) -> Vec<Found> {
-        prepare(session, notes, Path::new("D:/memory"))
+        prepare(session, notes, Path::new("D:/memory")).offered
     }
 
     fn notes() -> BTreeMap<String, String> {
@@ -214,5 +263,48 @@ mod tests {
         let offered = run(&session(marks), &notes());
         assert!(offered.iter().all(|found| found.relation == Relation::new() && found.scope == Scope::Project), "{offered:?}");
         assert_eq!(offered.len(), 4);
+    }
+
+    #[test]
+    fn a_removal_or_a_share_acts_on_its_note_as_it_reads_and_is_left_out_when_it_cannot() {
+        let notes = BTreeMap::from([
+            ("projects/demo/alerts.md".to_string(), "# Alerts\n\nEvery finished job raises a desktop alert. Alerts go to the tray.\n\n## Sources\n- 2026-10-02, agent: \"Alerts go to the tray.\"\n".to_string()),
+            ("common/style.md".to_string(), "# Style\n\nAnswer in short sentences.\n".to_string()),
+        ]);
+        let wrong = naming(Change::From, "project-demo/alerts.md", &["Alerts go to the tray."], mark("a1", Kind::Remove, "Alerts never went to the tray.", Speaker::Agent, &[]));
+        let whole = naming(Change::From, "qmd://common/style.md", &[], mark("b2", Kind::Remove, "Not something Lore keeps.", Speaker::User, &["Finished jobs get no desktop alert."]));
+        let shared = naming(Change::From, "projects/demo/alerts.md", &[], mark("c3", Kind::Share, "Every project raises no alert.", Speaker::User, &["Finished jobs get no desktop alert."]));
+        let prepared = prepare(&session(vec![(5, wrong), (5, whole), (5, shared)]), &notes, Path::new("D:/memory"));
+        let shown: Vec<(Kind, RelationKind, &str, usize, Scope)> = prepared.offered.iter().map(|found| (found.kind, found.relation.kind, found.relation.note.as_str(), found.relation.quotes.len(), found.scope)).collect();
+        assert_eq!(
+            shown,
+            vec![
+                (Kind::Remove, RelationKind::Named, "projects/demo/alerts.md", 1, Scope::Project),
+                (Kind::Remove, RelationKind::Named, "common/style.md", 0, Scope::Common),
+                (Kind::Share, RelationKind::Named, "projects/demo/alerts.md", 0, Scope::Common),
+            ]
+        );
+        assert_eq!(prepared.offered[0].relation.digest, body_digest(&notes["projects/demo/alerts.md"]));
+        assert_eq!(prepared.unplaced, 0);
+
+        // A note that is not there, a passage that is not in the body once (the Sources do not
+        // count), and a shared note to share: none of them has anything to act on.
+        let missing = naming(Change::From, "projects/demo/gone.md", &[], mark("d4", Kind::Remove, "Gone.", Speaker::Agent, &[]));
+        let elsewhere = naming(Change::From, "projects/other/alerts.md", &[], mark("e5", Kind::Remove, "Gone.", Speaker::Agent, &[]));
+        let not_there = naming(Change::From, "projects/demo/alerts.md", &["Alerts go to the inbox."], mark("f6", Kind::Remove, "Wrong.", Speaker::Agent, &[]));
+        let in_sources = naming(Change::From, "projects/demo/alerts.md", &["2026-10-02, agent"], mark("g7", Kind::Remove, "Wrong.", Speaker::Agent, &[]));
+        let shared_again = naming(Change::From, "common/style.md", &[], mark("h8", Kind::Share, "Everywhere.", Speaker::Agent, &[]));
+        let left_out = prepare(&session(vec![(5, missing), (5, elsewhere), (5, not_there), (5, in_sources), (5, shared_again)]), &notes, Path::new("D:/memory"));
+        assert!(left_out.offered.is_empty(), "{:?}", left_out.offered);
+        assert_eq!(left_out.unplaced, 5);
+        // A passage that occurs twice cannot be told apart.
+        let twice = BTreeMap::from([("projects/demo/a.md".to_string(), "# A\n\nSame line.\n\nSame line.\n".to_string())]);
+        let ambiguous = naming(Change::From, "projects/demo/a.md", &["Same line."], mark("i9", Kind::Remove, "Wrong.", Speaker::Agent, &[]));
+        assert_eq!(prepare(&session(vec![(5, ambiguous)]), &twice, Path::new("D:/memory")).unplaced, 1);
+        // Passages that share words would leave part of one in the note.
+        let overlapping = naming(Change::From, "projects/demo/alerts.md", &["desktop alert. Alerts go", "Alerts go to the tray."], mark("j0", Kind::Remove, "Wrong.", Speaker::Agent, &[]));
+        let target = overlapping.note.clone().unwrap();
+        assert!(acted_on(Kind::Remove, &target, &notes, Path::new("D:/memory")).unwrap_err().contains("share words"));
+        assert_eq!(prepare(&session(vec![(5, overlapping)]), &notes, Path::new("D:/memory")).unplaced, 1);
     }
 }

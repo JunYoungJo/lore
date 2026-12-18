@@ -21,17 +21,18 @@ pub const TEXT_LIMIT: usize = 600;
 /// Output wrapped as JSON inside JSON is unwrapped this many times at most.
 const DEPTH: usize = 3;
 
-const USAGE: &str = "Use lore-cli mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options], or lore-cli mark cancel <id>. All options: lore-cli mark --help";
-const OPTIONS: [&str; 7] = ["--by", "--said", "--common", "--updates", "--retires", "--quote", "--replaces"];
+const USAGE: &str = "Use lore-cli mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options], lore-cli mark <remove|share> \"<why>\" --from <note> --by <user|agent> [options], or lore-cli mark cancel <id>. All options: lore-cli mark --help";
+const OPTIONS: [&str; 8] = ["--by", "--said", "--common", "--updates", "--retires", "--from", "--quote", "--replaces"];
 const BY: &str = "--by agent for what you found or proposed; --by user for what the user said in this session.";
 
 /// The syntax lives here; what is kept is in the Lore section of the agent's instructions.
 pub fn help() -> String {
     format!(
-        "lore-cli mark - mark a fact, practice or rule for the user's review
+        "lore-cli mark - mark a fact, practice or rule, or a change to the notes, for the user's review
 
 Usage:
   lore-cli mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options]
+  lore-cli mark <remove|share> \"<why>\" --from <note> --by <user|agent> [options]
   lore-cli mark cancel <id>
 
 Kinds (the Lore section of your instructions says what is kept):
@@ -39,6 +40,12 @@ Kinds (the Lore section of your instructions says what is kept):
   practice   How the user wants you to work with them and on their machine.
   rule       What all work (code, screens, docs, commits, PRs, releases) must follow,
              not one feature only.
+
+Changes to the notes, which add nothing to remember (the sentence says why):
+  remove     Take a note, or the passages given with --quote, out of the notes: it is wrong
+             and nothing replaces it, or it is not something Lore keeps.
+  share      Move a project note, or the passages given with --quote, into the notes every
+             project reads, with the sources they rest on.
 
 Sentences: one to three, at most {TEXT_LIMIT} characters, readable without this conversation:
 what holds, the reason if one was given, and where it applies.
@@ -53,8 +60,11 @@ Options:
   --common             It applies to every project, not only this one.
   --updates <note>     It changes what this note says (path as qmd lists it).
   --retires <note>     What this note says no longer applies.
+  --from <note>        The note a remove or share acts on (path as qmd lists it). Required with
+                       remove and share, and only with them.
   --quote \"<words>\"    The note's words it changes or ends, copied exactly. Required with
-                       --updates or --retires; a mark names one note.
+                       --updates or --retires; a mark names one note. With --from, the passages
+                       to remove or share, each found once in the note; without, the whole note.
   --replaces <id>      It takes the place of an earlier mark of this session.
 
 Output: one line, LORE-MARK {{...}}, with the mark's id. Nothing is written now.
@@ -63,6 +73,8 @@ Exit status: 0 the mark was printed; 2 the mark was refused, with the reason on 
 Examples:
   lore-cli mark fact \"The build server has no internet access, so a build there fails unless its dependencies are already in the local cache.\" --by agent
   lore-cli mark practice \"Ask before deleting files you did not create in this session, even when they look unused.\" --by user --said \"Ask me before deleting files you didn't make\" --common
+  lore-cli mark remove \"The proxy, not the firewall, blocked the build; the code shows it.\" --from project-demo/build-server.md --quote \"The firewall blocks it.\" --by agent
+  lore-cli mark share \"Answering with the status first holds in every project.\" --from project-demo/reporting.md --by user --said \"apply this to all projects\"
   lore-cli mark cancel 3fa9c2",
         quote_min = crate::prepare::QUOTE_MIN
     )
@@ -111,6 +123,20 @@ pub enum Change {
     Updates,
     /// What the note says no longer applies.
     Retires,
+    /// The note a `remove` or `share` mark acts on: the quoted passages, or all of it.
+    From,
+}
+
+/// A note path names a note of the shared folder: `common/<file>`, as qmd lists it or under the
+/// memory folder.
+fn names_shared_note(path: &str) -> bool {
+    let path = path.trim().trim_start_matches("qmd://").replace('\\', "/");
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [.., parent, folder, _] => *folder == "common" && *parent != "projects",
+        [folder, _] => *folder == "common",
+        _ => false,
+    }
 }
 
 /// A note of the memory folder that the session read and names, with the words of it that the mark changes or ends.
@@ -243,15 +269,19 @@ pub fn from_args(args: &[String], id: String) -> Result<Entry> {
         return Ok(Entry::Cancel(target.to_string()));
     }
     let first = args.first().ok_or_else(usage)?;
-    let kind = Kind::parse(first).ok_or_else(|| Error::permanent(format!("Unknown kind \"{first}\". A mark is fact, practice or rule; lore-cli mark --help says what each holds.")))?;
+    let kind = Kind::parse(first).ok_or_else(|| Error::permanent(format!("Unknown kind \"{first}\". A mark is fact, practice or rule, or remove or share for a change to the notes; lore-cli mark --help says what each holds.")))?;
     let (mut words, mut by, mut said, mut scope, mut replaces) = (Vec::new(), None, Vec::new(), Scope::Project, None);
     let (mut targets, mut quotes): (Vec<(Change, String)>, Vec<String>) = (Vec::new(), Vec::new());
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().map(|value| value.trim().to_string()).ok_or_else(|| missing_value(arg));
         match arg.as_str() {
-            flag @ ("--updates" | "--retires") => {
-                let change = if flag == "--updates" { Change::Updates } else { Change::Retires };
+            flag @ ("--updates" | "--retires" | "--from") => {
+                let change = match flag {
+                    "--updates" => Change::Updates,
+                    "--retires" => Change::Retires,
+                    _ => Change::From,
+                };
                 let path = value()?;
                 if path.is_empty() {
                     return Err(missing_value(flag));
@@ -282,12 +312,40 @@ pub fn from_args(args: &[String], id: String) -> Result<Entry> {
     said.retain(|words| !words.is_empty());
     quotes.retain(|words| !words.is_empty());
     let by = by.ok_or_else(|| Error::permanent(format!("Missing --by. {BY}")))?;
-    let note = match (targets.len(), quotes.is_empty()) {
-        (0, true) => None,
-        (0, false) => return Err(Error::permanent("--quote gives the words of the note named by --updates or --retires; name the note.")),
-        (1, true) => return Err(Error::permanent("Add --quote \"<the words of the note that this changes or ends, copied exactly>\".")),
-        (1, false) => targets.pop().map(|(change, path)| Target { change, path, quotes }),
-        _ => return Err(Error::permanent("A mark names one note, with --updates or --retires once. Mark another note's change separately.")),
+    if targets.len() > 1 {
+        return Err(Error::permanent("A mark names one note, with --updates, --retires or --from once. Mark another note's change separately."));
+    }
+    let note = if kind.is_statement() {
+        match (targets.pop(), quotes.is_empty()) {
+            (Some((Change::From, _)), _) => {
+                return Err(Error::permanent(format!(
+                    "--from names the note a remove or share mark acts on. A {} that changes or ends a note names it with --updates or --retires.",
+                    kind.as_str()
+                )))
+            }
+            (None, true) => None,
+            (None, false) => return Err(Error::permanent("--quote gives the words of the note named by --updates or --retires; name the note.")),
+            (Some(_), true) => return Err(Error::permanent("Add --quote \"<the words of the note that this changes or ends, copied exactly>\".")),
+            (Some((change, path)), false) => Some(Target { change, path, quotes }),
+        }
+    } else {
+        let action = kind.as_str();
+        match targets.pop() {
+            Some((Change::From, path)) => {
+                if scope == Scope::Common {
+                    return Err(Error::permanent(format!("--common is for a statement. A {action} mark acts on the note --from names, in the folder it is in.")));
+                }
+                if kind == Kind::Share && names_shared_note(&path) {
+                    return Err(Error::permanent(format!("share moves a project note into the shared notes, and {path} is already one of them.")));
+                }
+                Some(Target { change: Change::From, path, quotes })
+            }
+            Some((other, _)) => {
+                let flag = if other == Change::Updates { "--updates" } else { "--retires" };
+                return Err(Error::permanent(format!("A {action} mark names its note with --from, not {flag}.")));
+            }
+            None => return Err(Error::permanent(format!("Add --from <note>: the note this {action} acts on, with --quote for each passage, or no --quote for the whole note."))),
+        }
     };
     let mark = Mark { id, kind, text: words.join(" ").trim().to_string(), by, said, scope, replaces, note };
     match mark.problem() {
@@ -457,19 +515,50 @@ mod tests {
     #[test]
     fn a_mark_of_the_user_needs_their_words_whatever_its_kind() {
         let given = |words: &[&str]| from_args(&args(words), "a".into());
-        for kind in Kind::ALL {
+        for kind in Kind::STATEMENTS {
             let refused = given(&[kind.as_str(), "Ask first.", "--by", "user"]).unwrap_err().message;
             assert!(refused.contains("add --said") && refused.contains("If the user did not say it, it is not --by user."), "{refused}");
             assert!(given(&[kind.as_str(), "Ask first.", "--by", "agent"]).is_ok(), "{}", kind.as_str());
+        }
+        for kind in Kind::CHANGES {
+            let refused = given(&[kind.as_str(), "It is wrong.", "--from", "project-demo/a.md", "--by", "user"]).unwrap_err().message;
+            assert!(refused.contains("add --said"), "{refused}");
+            assert!(given(&[kind.as_str(), "It is wrong.", "--from", "project-demo/a.md", "--by", "agent"]).is_ok(), "{}", kind.as_str());
         }
         // What the agent proposed may carry the user's approval.
         assert!(given(&["practice", "Ask first.", "--by", "agent", "--said", "ask me"]).is_ok());
     }
 
     #[test]
+    fn a_remove_or_share_names_the_note_with_from_and_takes_passages_or_the_whole_note() {
+        let given = |words: &[&str]| from_args(&args(words), "a".into());
+        let passages = given(&["remove", "The firewall was never the cause.", "--from", "project-demo/build.md", "--quote", " The firewall blocks it. ", "--by", "agent"]).unwrap();
+        let target = Target { change: Change::From, path: "project-demo/build.md".into(), quotes: vec!["The firewall blocks it.".into()] };
+        assert_eq!(passages, Entry::Mark(Mark { by: Speaker::Agent, said: Vec::new(), note: Some(target), ..mark("a", Kind::Remove, "The firewall was never the cause.") }));
+        // Without --quote the whole note is meant; the printed line is read back as it was printed.
+        let whole = given(&["share", "Holds in every project.", "--from", "projects/demo/reporting.md", "--by", "user", "--said", "no alerts"]).unwrap();
+        let Entry::Mark(shared) = &whole else { panic!("expected a mark") };
+        assert_eq!(shared.note, Some(Target { change: Change::From, path: "projects/demo/reporting.md".into(), quotes: Vec::new() }));
+        assert_eq!(entries_in(&json!(line(&whole))), vec![whole.clone()]);
+        let refused = |words: &[&str]| given(words).unwrap_err().message;
+        assert!(refused(&["remove", "Wrong.", "--by", "agent"]).starts_with("Add --from <note>"));
+        assert!(refused(&["remove", "Wrong.", "--retires", "project-demo/a.md", "--quote", "x", "--by", "agent"]).contains("with --from, not --retires"));
+        assert!(refused(&["share", "Everywhere.", "--from", "project-demo/a.md", "--common", "--by", "agent"]).starts_with("--common is for a statement."));
+        assert!(refused(&["fact", "Pages.", "--from", "project-demo/a.md", "--quote", "x", "--by", "agent"]).contains("--updates or --retires"));
+        assert!(refused(&["remove", "Wrong.", "--from", "a.md", "--from", "b.md", "--by", "agent"]).contains("one note"));
+        // A shared note cannot be shared again, however it is named.
+        for shared in ["common/style.md", "qmd://common/style.md", "/home/me/lore-memory/common/style.md", "C:\\memory\\common\\style.md"] {
+            assert!(refused(&["share", "Everywhere.", "--from", shared, "--by", "agent"]).contains("already one of them"), "{shared}");
+        }
+        // A project that happens to be called "common" is still a project.
+        assert!(given(&["share", "Everywhere.", "--from", "projects/common/style.md", "--by", "agent"]).is_ok());
+        assert!(given(&["remove", "Not kept.", "--from", "common/style.md", "--by", "agent"]).is_ok());
+    }
+
+    #[test]
     fn an_unknown_option_lists_the_options_and_names_the_one_a_typo_was_meant_to_be() {
         let refused = |words: &[&str]| from_args(&args(words), "a".into()).unwrap_err().message;
-        let listed = "Options: --by, --said, --common, --updates, --retires, --quote, --replaces (lore-cli mark --help).";
+        let listed = "Options: --by, --said, --common, --updates, --retires, --from, --quote, --replaces (lore-cli mark --help).";
         assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--why", "x"]), format!("Unknown option --why. {listed}"));
         assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--sayd", "x"]), format!("Unknown option --sayd. Did you mean --said? {listed}"));
         assert_eq!(refused(&["fact", "Pages.", "--by", "agent", "--update", "a.md"]), format!("Unknown option --update. Did you mean --updates? {listed}"));
@@ -480,7 +569,7 @@ mod tests {
     #[test]
     fn the_help_names_every_kind_and_option_the_command_takes_and_the_limits_it_checks() {
         let text = help();
-        for kind in Kind::ALL {
+        for kind in Kind::STATEMENTS.into_iter().chain(Kind::CHANGES) {
             assert!(text.contains(&format!("  {}", kind.as_str())), "{}", kind.as_str());
         }
         for option in OPTIONS {

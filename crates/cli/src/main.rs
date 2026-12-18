@@ -4,9 +4,13 @@ use std::process::ExitCode;
 
 use lore_core::cleanup;
 use lore_core::error::{Error, Result};
+use lore_core::folders;
 use lore_core::hook::{self, Hook};
 use lore_core::hooks;
 use lore_core::mark;
+use lore_core::notes;
+use lore_core::prepare;
+use lore_core::project;
 use lore_core::qmd::Qmd;
 use lore_core::queue::{Queue, Status};
 use lore_core::recorder::Recorders;
@@ -24,6 +28,9 @@ In a coding session (agents):
   mark <fact|practice|rule> \"<sentences>\" --by <user|agent> [options]
                                   Mark a fact, practice or rule for the user to review.
                                   Details and examples: lore-cli mark --help
+  mark <remove|share> \"<why>\" --from <note> --by <user|agent> [options]
+                                  Mark a note, or passages of it, to take out of the notes, or to
+                                  move into the notes every project reads
   mark cancel <id>                Withdraw a mark made earlier in this session
   project                         Print this repository's memory project ID; its notes are the qmd
                                   collection project-<ID>, and notes for every project are in common
@@ -47,6 +54,10 @@ Review and notes:
                                   --absorb merges another project folder into it. Applied and committed
                                   at once unless --dry-run; tray app must be closed to apply.
                                   --undo reverts the folder's last cleanup with one commit
+  folders                         List the project folders with where their repository is on this PC
+  folders move <from> <to>        Move a project folder's notes into another as they are, for a
+                                  renamed repository (tray app must be closed)
+  folders delete <folder>         Delete a project folder's notes in one commit (tray app must be closed)
   index                           Register memory collections and refresh this PC's qmd index
 
 Setup and diagnosis:
@@ -87,6 +98,40 @@ fn candidate_ids(args: &[String]) -> Result<Vec<i64>> {
 
 fn provider(value: Option<&String>) -> Result<Provider> {
     value.and_then(|value| Provider::parse(value)).ok_or_else(|| Error::permanent("The transcript provider must be claude or codex."))
+}
+
+/// A mark to remove or share acts on a note that must be there, with passages that must be in
+/// it once; a session told now can fix the mark. The check reads the notes and changes nothing.
+/// When this PC's settings, the repository or the notes cannot be read, as in a sandbox, the
+/// mark is printed unchecked and checked when the session is read.
+fn check_change(paths: &Paths, marked: &mark::Mark) -> Result<()> {
+    let Some(target) = marked.note.as_ref().filter(|_| !marked.kind.is_statement()) else { return Ok(()) };
+    let Some(settings) = std::fs::read_to_string(paths.settings()).ok().and_then(|text| serde_json::from_str::<settings::Settings>(text.trim_start_matches('\u{feff}')).ok()) else {
+        return Ok(());
+    };
+    let Some(repository) = std::env::current_dir().ok().and_then(|cwd| project::resolve(&cwd)) else { return Ok(()) };
+    let root = settings.knowledge_root();
+    // The command's folder stands in for the session's project. A note of another project may
+    // be the session's own when the shell has moved elsewhere, so it is left to the session's reading.
+    let path = prepare::note_path(&target.path, &root);
+    if path.starts_with("projects/") && !path.starts_with(&format!("projects/{}/", repository.name)) {
+        return Ok(());
+    }
+    let Ok(notes) = notes::load_scope(&root, &repository.name) else { return Ok(()) };
+    prepare::acted_on(marked.kind, target, &notes, &root).map(|_| ()).map_err(Error::permanent)
+}
+
+/// Where each project folder's repository is on this PC, in a few words.
+fn standing_line(standing: Option<&folders::Standing>) -> String {
+    let Some(standing) = standing.filter(|standing| !standing.checkouts.is_empty()) else { return "no session on this PC".into() };
+    if !standing.gone {
+        let here: Vec<&str> = standing.checkouts.iter().filter(|checkout| checkout.present).map(|checkout| checkout.root.as_str()).collect();
+        return format!("repository: {}", here.join(", "));
+    }
+    match &standing.renamed_to {
+        Some(project) => format!("repository gone; its sessions now belong to {project} (lore-cli folders move <this> {project})"),
+        None => format!("repository gone: {}", standing.checkouts[0].root),
+    }
 }
 
 fn open(paths: &Paths) -> Result<(settings::Settings, Queue)> {
@@ -193,7 +238,13 @@ fn run(args: &[String]) -> Result<()> {
             }
         }
         "mark" if mark::asks_help(&args[1..]) => println!("{}", mark::help()),
-        "mark" => println!("{}", mark::line(&mark::from_args(&args[1..], mark::new_id())?)),
+        "mark" => {
+            let entry = mark::from_args(&args[1..], mark::new_id())?;
+            if let mark::Entry::Mark(marked) = &entry {
+                check_change(&paths, marked)?;
+            }
+            println!("{}", mark::line(&entry));
+        }
         "enqueue" => {
             let provider = provider(args.get(1))?;
             let transcript = args.get(2).ok_or_else(|| Error::permanent("A transcript path is required."))?;
@@ -290,6 +341,31 @@ fn run(args: &[String]) -> Result<()> {
             match hooks::unregister_at(&config, provider, worker::now())? {
                 0 => println!("No Lore hooks connected for {}: {}", provider.as_str(), config.display()),
                 removed => println!("Disconnected {removed} {} hooks: {} (previous settings backed up in the same folder)", provider.as_str(), config.display()),
+            }
+        }
+        "folders" => {
+            let (settings, queue) = open(&paths)?;
+            settings.validate()?;
+            let root = settings.knowledge_root();
+            let qmd = || Qmd::new(&settings, &paths.recorder_workdir(), fixed(settings.qmd_timeout_secs));
+            let locked = || WorkerLock::try_acquire(&paths.lock())?.ok_or_else(|| Error::transient("The tray app or another worker is running. Manage the folder in its cleanup window."));
+            let done = |stale: Option<String>, what: String| println!("{}", stale.unwrap_or(what));
+            match (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
+                (None, _, _) => {
+                    let standings = folders::standings(&queue)?;
+                    for folder in cleanup::folders(&root, &queue.cleanup_checks()?)?.into_iter().filter(|folder| folder.name != cleanup::COMMON) {
+                        println!("{} ({} {}; {})", folder.name, folder.notes, if folder.notes == 1 { "note" } else { "notes" }, standing_line(standings.get(&folder.name)));
+                    }
+                }
+                (Some("move"), Some(from), Some(to)) => {
+                    let _lock = locked()?;
+                    done(worker::rename_folder(&queue, &settings, &qmd(), from, to)?, format!("Moved the notes of {from} into {to}."));
+                }
+                (Some("delete"), Some(folder), None) => {
+                    let _lock = locked()?;
+                    done(worker::delete_folder(&queue, &settings, &qmd(), folder)?, format!("Deleted the notes of {folder}. Reverting the commit brings them back."));
+                }
+                _ => return Err(Error::permanent("Use folders, folders move <from> <to>, or folders delete <folder>.")),
             }
         }
         "cleanup" => {
