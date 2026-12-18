@@ -286,9 +286,15 @@ mod tests {
         assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
     }
 
+    // The commits Lore makes read the repository's own config, so it carries an author: a CI
+    // runner has no global one.
     fn repository(dir: &Path) {
         fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Lore Test"]);
+        git(dir, &["config", "user.email", "lore@example.invalid"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
     }
 
     fn note(project: &str, title: &str) -> String {
